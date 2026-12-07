@@ -3,7 +3,7 @@ import { escapeMarkdown } from 'discord.js';
 export type Media = { url: string; filename: string; label?: string; thumbnail?: string };
 
 export class DownloadError extends Error {
-  constructor(readonly code: string, message: string) {
+  constructor(readonly code: string, message: string, readonly title = 'Download unavailable') {
     super(message);
   }
 }
@@ -45,13 +45,23 @@ function media(value: unknown, filename: unknown, fallback: string, label?: stri
   return { url: url.href, filename: safeFilename(filename) ?? fallback, label };
 }
 
-function errorMessage(code: string) {
-  if (code.includes('.auth.')) return 'Cobalt could not authenticate the request. Contact the bot operator.';
-  if (code.includes('rate') || code === 'cobalt.http.429') return 'Cobalt is receiving too many requests. Try again shortly.';
-  if (code.includes('unsupported')) return 'Cobalt does not support this link or its media format.';
-  if (code.includes('private') || code.includes('unavailable')) return 'Cobalt could not access this media.';
-  if (code.includes('duration') || code.includes('length') || code.endsWith('.too_long')) return 'This media exceeds the limit set by the Cobalt server.';
-  return 'Cobalt could not prepare this media. Check the link and try again.';
+function errorCopy(code: string, status: number) {
+  if (code.includes('.auth.') || status === 401 || status === 403) {
+    return { title: 'Cobalt authentication failed', message: 'Contact the bot operator.' };
+  }
+  if (code.includes('rate') || status === 429) {
+    return { title: 'Cobalt rate limit reached', message: 'Try again shortly.' };
+  }
+  if (code.includes('unsupported')) {
+    return { title: 'Unsupported link', message: 'Try a link from a supported service or choose another download mode.' };
+  }
+  if (code.includes('private') || code.includes('unavailable')) {
+    return { title: 'Media unavailable', message: 'Check that the source is public and the link still works.' };
+  }
+  if (code.includes('duration') || code.includes('length') || code.endsWith('.too_long')) {
+    return { title: 'Media exceeds the duration limit', message: 'Try a shorter clip.' };
+  }
+  return { title: 'Download unavailable', message: 'Check the link and try again.' };
 }
 
 export function createCobalt(endpoint: URL, key: string) {
@@ -71,7 +81,7 @@ export function createCobalt(endpoint: URL, key: string) {
           body: JSON.stringify({ url, downloadMode, videoQuality, localProcessing: 'disabled' }),
         });
       } catch {
-        throw new DownloadError('cobalt.connection', 'Cobalt did not respond. Try again shortly.');
+        throw new DownloadError('cobalt.connection', 'Try again shortly.', 'Cobalt did not respond');
       }
 
       const result = await response.json().catch(() => null);
@@ -79,10 +89,11 @@ export function createCobalt(endpoint: URL, key: string) {
         const rawCode = result?.error?.code;
         const code = typeof rawCode === 'string' && /^[a-z0-9_.-]{1,100}$/i.test(rawCode)
           ? rawCode : `cobalt.http.${response.status}`;
-        let message = errorMessage(code);
+        const copy = errorCopy(code, response.status);
+        let { message } = copy;
         if (response.status === 429) {
           const retry = Number(response.headers.get('retry-after') ?? response.headers.get('ratelimit-reset'));
-          if (Number.isInteger(retry) && retry > 0) message = `Cobalt is receiving too many requests. Try again in ${retry}s.`;
+          if (Number.isInteger(retry) && retry > 0) message = `Try again in ${retry} seconds.`;
         }
         const context = result?.error?.context;
         if (typeof context?.limit === 'number' && Number.isFinite(context.limit) && (code.includes('duration') || code.endsWith('.too_long'))) {
@@ -90,7 +101,7 @@ export function createCobalt(endpoint: URL, key: string) {
         }
         const service = shortText(context?.service, 40);
         if (service) message += `\nService: ${escapeMarkdown(service)}`;
-        throw new DownloadError(code, message);
+        throw new DownloadError(code, message, copy.title);
       }
       if (result?.status === 'tunnel' || result?.status === 'redirect') {
         const item = media(result.url, result.filename, 'download');
@@ -100,7 +111,7 @@ export function createCobalt(endpoint: URL, key: string) {
         const items: Media[] = [];
         for (const [index, item] of result.picker.entries()) {
           const type = ['photo', 'video', 'gif'].includes(item?.type) ? item.type as string : 'media';
-          const entry = media(item?.url, undefined, `${type}-${index + 1}`, `${type} ${index + 1}`);
+          const entry = media(item?.url, undefined, `${type}-${index + 1}`, type[0].toUpperCase() + type.slice(1));
           if (entry) {
             entry.thumbnail = httpUrl(item?.thumb)?.href;
             items.push(entry);

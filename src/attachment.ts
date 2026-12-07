@@ -23,6 +23,8 @@ const dispatcher = new Agent({
   },
 });
 
+export type AttachmentFailure = 'size' | 'format' | 'timeout' | 'source' | 'upload';
+
 export async function fetchAttachment(
   link: string,
   limit: number,
@@ -33,15 +35,15 @@ export async function fetchAttachment(
   try {
     for (let redirects = 0; redirects <= 4; redirects++) {
       const url = httpUrl(next);
-      if (!url || (url.port && !['80', '443'].includes(url.port))) return;
+      if (!url || (url.port && !['80', '443'].includes(url.port))) return { reason: 'source' } as const;
       const host = url.hostname.replace(/^\[|\]$/g, '');
-      if (ipaddr.isValid(host) && !isPublic(host)) return;
+      if (ipaddr.isValid(host) && !isPublic(host)) return { reason: 'source' } as const;
 
       const response = await fetch(url, { dispatcher, redirect: 'manual', signal });
       if ([301, 302, 303, 307, 308].includes(response.status)) {
         await response.body?.cancel();
         const location = response.headers.get('location');
-        if (!location) return;
+        if (!location) return { reason: 'source' } as const;
         next = new URL(location, url).href;
         continue;
       }
@@ -65,10 +67,17 @@ export async function fetchAttachment(
       const type = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
       const mediaType = type && /^(audio|video|image)\//.test(type) && type !== 'image/svg+xml';
       const namedMedia = !type && filename && /\.(mp4|webm|mov|mkv|m4a|mp3|ogg|opus|wav|flac|aac|jpe?g|png|webp|gif|avif|heic)$/i.test(filename);
-      if (!response.ok || !response.body || (!mediaType && type !== 'application/octet-stream' && !namedMedia)
-        || (total !== undefined && total > limit)) {
+      if (!response.ok || !response.body) {
         await response.body?.cancel();
-        return;
+        return { reason: 'source', diagnostic: `HTTP ${response.status}` } as const;
+      }
+      if (total !== undefined && total > limit) {
+        await response.body.cancel();
+        return { reason: 'size' } as const;
+      }
+      if (!mediaType && type !== 'application/octet-stream' && !namedMedia) {
+        await response.body.cancel();
+        return { reason: 'format' } as const;
       }
 
       const chunks: Uint8Array[] = [];
@@ -81,7 +90,7 @@ export async function fetchAttachment(
           size += value.length;
           if (size > limit) {
             await reader.cancel();
-            return;
+            return { reason: 'size' } as const;
           }
           chunks.push(value);
           onProgress?.(size, approximate ? estimate : total, approximate);
@@ -90,10 +99,17 @@ export async function fetchAttachment(
         reader.releaseLock();
       }
       if (size) return { buffer: Buffer.concat(chunks, size), type, filename };
+      return { reason: 'source' } as const;
     }
-  } catch {
-    // The public link is still available when the media cannot be attached.
+  } catch (error) {
+    if (signal.aborted) return { reason: 'timeout' } as const;
+    const cause = error instanceof Error ? error.cause : undefined;
+    const code = typeof cause === 'object' && cause !== null && 'code' in cause ? cause.code : undefined;
+    if (typeof code === 'string' && /^[A-Z_0-9]+$/.test(code)) {
+      return { reason: 'source', diagnostic: code } as const;
+    }
   }
+  return { reason: 'source' } as const;
 }
 
 export const closeAttachments = () => dispatcher.destroy();

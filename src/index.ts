@@ -6,7 +6,7 @@ import { closeAttachments, fetchAttachment } from './attachment.js';
 import { createCobalt, DownloadError, httpUrl, type Media } from './cobalt.js';
 import { commands } from './commands.js';
 import { openStats, periods, type Period, type StatsScope } from './stats.js';
-import { attachmentProgress, downloadView, helpView, pickerView, problem, processing, statsView, statusView } from './views.js';
+import { attachmentProgress, downloadView, helpView, pickerPageSize, pickerView, problem, processing, statsView, statusView } from './views.js';
 
 const token = process.env.DISCORD_TOKEN?.trim();
 const admin = process.env.ADMIN_USER_ID?.trim();
@@ -44,6 +44,7 @@ const activeLimit = 3;
 
 async function showDownload(interaction: ChatInputCommandInteraction | StringSelectMenuInteraction, item: Media) {
   const limit = Math.min(interaction.attachmentSizeLimit || 10 * 1024 ** 2, maxMiB * 1024 ** 2);
+  await interaction.editReply(processing('Downloading attachment', 'Checking the file size…')).catch(() => {});
   let nextUpdate = performance.now() + 1_000;
   let pendingUpdate: Promise<void> | undefined;
   const file = await fetchAttachment(item.url, limit, (received, total, estimated) => {
@@ -55,20 +56,33 @@ async function showDownload(interaction: ChatInputCommandInteraction | StringSel
       .finally(() => { pendingUpdate = undefined; });
   });
   await pendingUpdate;
-  if (file) {
-    const extension = file.type && mimeExtensions[file.type];
-    const baseName = file.filename ?? item.filename;
-    const filename = extension && !/\.[a-z0-9]{1,8}$/i.test(baseName)
-      ? `${baseName}.${extension}` : baseName;
-    const attachment = new AttachmentBuilder(file.buffer, { name: filename });
+  if ('reason' in file) {
+    if (file.reason === 'source' || file.reason === 'timeout' || file.reason === 'format') {
+      console.warn(`Attachment transfer failed: ${file.diagnostic ?? file.reason}.`);
+    }
+    return interaction.editReply(downloadView(item, { reason: file.reason, limit }));
+  }
+
+  const extension = file.type && mimeExtensions[file.type];
+  const baseName = file.filename ?? item.filename;
+  const filename = extension && !/\.[a-z0-9]{1,8}$/i.test(baseName)
+    ? `${baseName}.${extension}` : baseName;
+  // Match Discord's attachment URL against a filename without spaces or non-ASCII characters.
+  const uploadName = filename.replace(/[^a-z0-9._-]/gi, '_');
+  const attachment = new AttachmentBuilder(file.buffer, { name: uploadName });
+  const inline = /\.(mp4|webm)$/i.test(uploadName) && (!file.type
+    || ['video/mp4', 'video/webm', 'application/octet-stream'].includes(file.type));
+  const result = { ...item, filename };
+  const options = { attachment, size: file.buffer.length };
+  await interaction.editReply(processing('Uploading to Discord', 'Sending the attachment…')).catch(() => {});
+  for (const preview of inline ? [true, false] : [false]) {
     try {
-      await interaction.editReply(downloadView({ ...item, filename }, attachment, file.buffer.length));
-      return;
-    } catch {
-      // Discord can reject an upload even when it fits the advertised limit.
+      return await interaction.editReply(downloadView(result, { ...options, inline: preview }));
+    } catch (error) {
+      console.warn(`Discord ${preview ? 'video preview' : 'attachment'} upload failed${discordErrorCode(error)}.`);
     }
   }
-  await interaction.editReply(downloadView(item));
+  return interaction.editReply(downloadView(result, { size: file.buffer.length, reason: 'upload' }));
 }
 
 async function download(interaction: ChatInputCommandInteraction) {
@@ -100,12 +114,32 @@ async function download(interaction: ChatInputCommandInteraction) {
     } catch (error) {
       stats.record(interaction.id, guildId, interaction.user.id, error instanceof DownloadError ? error.code : 'bot.delivery');
       if (!(error instanceof DownloadError)) throw error;
-      await interaction.editReply(problem('Download unavailable', error.message));
+      await interaction.editReply(problem(error.title, error.message));
       return;
     }
     stats.record(interaction.id, guildId, interaction.user.id, null);
   } finally {
     active--;
+  }
+}
+
+function discordErrorCode(error: unknown) {
+  const code = typeof error === 'object' && error !== null && 'code' in error ? error.code : undefined;
+  return typeof code === 'number' || (typeof code === 'string' && /^[A-Z_0-9]+$/.test(code)) ? ` (${code})` : '';
+}
+
+async function showStats(
+  interaction: ChatInputCommandInteraction | ButtonInteraction | StringSelectMenuInteraction,
+  period: Period, scope: StatsScope,
+) {
+  if (interaction.isChatInputCommand()) await interaction.deferReply();
+  else await interaction.deferUpdate();
+  const totals = stats.read(period, scope);
+  try {
+    return await interaction.editReply(statsView(period, totals, scope));
+  } catch (error) {
+    console.warn(`Discord stats image could not be rendered or sent${discordErrorCode(error)}.`);
+    return interaction.editReply(statsView(period, totals, scope, false));
   }
 }
 
@@ -118,22 +152,27 @@ async function handleCommand(interaction: ChatInputCommandInteraction) {
       return interaction.reply(helpView());
     case 'stats': {
       const scope: StatsScope = guildId ? { kind: 'guild', id: guildId } : { kind: 'personal', id: interaction.user.id };
-      return interaction.reply(statsView('7d', stats.read('7d', scope), scope));
+      return showStats(interaction, '7d', scope);
     }
     case 'admin':
       if (interaction.user.id !== admin) return interaction.reply(forbidden());
       if (interaction.options.getSubcommand() === 'stats') {
         const scope = { kind: 'global' } as const;
-        return interaction.reply(statsView('7d', stats.read('7d', scope), scope));
+        return showStats(interaction, '7d', scope);
       }
-      await interaction.reply(processing('Checking bot status'));
+      await interaction.reply(processing('Checking Cobalt', 'Waiting for the instance to respond.'));
       return interaction.editReply(statusView(await cobalt.status(), process.uptime()));
   }
 }
 
 async function handleComponent(interaction: ButtonInteraction | StringSelectMenuInteraction) {
-  const [action, id, position] = interaction.customId.split(':');
-  if (action === 'stats' && interaction.isStringSelectMenu()) {
+  const [action, id, position, range] = interaction.customId.split(':');
+  if (action === 'status' && interaction.isButton() && (id === 'details' || id === 'summary')) {
+    if (interaction.user.id !== admin) return interaction.reply(forbidden());
+    await interaction.deferUpdate();
+    return interaction.editReply(statusView(await cobalt.status(), process.uptime(), id === 'details'));
+  }
+  if (action === 'stats') {
     let scope: StatsScope;
     if (id === 'global') {
       if (interaction.user.id !== admin) return interaction.reply(forbidden());
@@ -148,10 +187,9 @@ async function handleComponent(interaction: ButtonInteraction | StringSelectMenu
     } else {
       return;
     }
-    const value = interaction.values[0];
-    if (!Object.hasOwn(periods, value)) return;
-    const period = value as Period;
-    return interaction.update(statsView(period, stats.read(period, scope), scope));
+    const value = interaction.isStringSelectMenu() ? interaction.values[0] : id === 'personal' ? range : position;
+    if (!value || !Object.hasOwn(periods, value)) return interaction.deferUpdate();
+    return showStats(interaction, value as Period, scope);
   }
   if (action !== 'pick' && action !== 'page') return;
   const picker = pickers.get(id);
@@ -160,7 +198,7 @@ async function handleComponent(interaction: ButtonInteraction | StringSelectMenu
   }
   if (action === 'page' && interaction.isButton()) {
     const page = Number(position);
-    if (!Number.isInteger(page) || page < 0 || page >= Math.ceil(picker.items.length / 25)) {
+    if (!Number.isInteger(page) || page < 0 || page >= Math.ceil(picker.items.length / pickerPageSize)) {
       return interaction.deferUpdate();
     }
     return interaction.update(pickerView(id, picker.items, page));
@@ -171,7 +209,7 @@ async function handleComponent(interaction: ButtonInteraction | StringSelectMenu
   if (active >= activeLimit) return interaction.reply(busy());
   active++;
   try {
-    await interaction.reply(processing());
+    await interaction.reply(processing('Preparing attachment', 'Getting the selected file.'));
     await showDownload(interaction, item);
   } finally {
     active--;
@@ -184,9 +222,7 @@ client.on('interactionCreate', async interaction => {
     if (interaction.isChatInputCommand()) await handleCommand(interaction);
     else await handleComponent(interaction);
   } catch (error) {
-    const code = typeof error === 'object' && error !== null && 'code' in error
-      && typeof error.code === 'number' ? ` (${error.code})` : '';
-    console.error(`Discord interaction failed${code}.`);
+    console.error(`Discord interaction failed${discordErrorCode(error)}.`);
     const view = problem('Something went wrong', 'Please try again.');
     await (interaction.replied || interaction.deferred ? interaction.editReply(view) : interaction.reply(view))
       .catch(() => {});

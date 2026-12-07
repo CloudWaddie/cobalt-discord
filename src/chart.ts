@@ -29,16 +29,16 @@ export function statsChart({ points, daysPerBar }: ReturnType<ReturnType<typeof 
   const bars = points.map(({ timestamp, requests, failures }, i) => {
     const center = left + slot * (i + 0.5);
     const x = center - bar / 2;
-    return `<rect x="${x}" y="${bottom - height(requests)}" width="${bar}" height="${height(requests)}" fill="#58c9a0"/>
-      <rect x="${x}" y="${bottom - height(requests)}" width="${bar}" height="${height(failures)}" fill="#ef90a0"/>
+    return `<rect x="${x}" y="${bottom - height(requests)}" width="${bar}" height="${height(requests)}" fill="#6085ff"/>
+      <rect x="${x}" y="${bottom - height(requests)}" width="${bar}" height="${height(failures)}" fill="#de8194"/>
       ${labels.has(i) ? `<text x="${center}" y="339" text-anchor="middle">${date.format(timestamp)}</text>` : ''}`;
   }).join('');
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="880" height="386">
     <rect width="880" height="386" rx="20" fill="#1b2232"/>
-    <g font-family="DejaVu Sans" font-size="16" fill="#c6cfe3">
+    <g font-family="DejaVu Sans" font-size="20" fill="#c6cfe3">
       <text x="32" y="45" font-size="26" fill="#f3f5fc">Download requests</text>
-      <circle cx="623" cy="39" r="6" fill="#58c9a0"/><text x="637" y="45">Successful</text>
-      <circle cx="767" cy="39" r="6" fill="#ef90a0"/><text x="781" y="45">Failed</text>
+      <circle cx="570" cy="39" r="6" fill="#6085ff"/><text x="584" y="45">Successful</text>
+      <circle cx="742" cy="39" r="6" fill="#de8194"/><text x="756" y="45">Failed</text>
       ${grid}${bars}
       ${points.every(point => !point.requests) ? '<text x="462" y="208" text-anchor="middle" fill="#f3f5fc">No requests in this range</text>' : ''}
       <text x="440" y="370" text-anchor="middle">${daysPerBar === 1 ? 'One day per bar' : `${daysPerBar} days per bar`} · UTC</text>
