@@ -37,8 +37,8 @@ export function openStats() {
   `);
 
   return {
-    record(id: string, guildId: string, error: string | null) {
-      insert.run(id, guildId, Date.now(), error);
+    record(id: string, guildId: string | null, error: string | null) {
+      insert.run(id, guildId ?? '', Date.now(), error);
     },
     read(period: Period, guildId: string | null) {
       const { days } = periods[period];

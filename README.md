@@ -4,7 +4,7 @@ A Discord bot that turns supported media links into public download cards using 
 
 ## Run with Docker Compose
 
-1. Create a bot in the [Discord Developer Portal](https://discord.com/developers/applications). Install it in your server with the `bot` and `applications.commands` scopes. Give it View Channel, Send Messages, and Attach Files in the channels where it will run. Enable Send Messages in Threads if you use it in threads. The bot uses the Guilds intent and requires no privileged intents.
+1. Create a bot in the [Discord Developer Portal](https://discord.com/developers/applications). Under Installation, enable **User Install** and **Guild Install**, then select **Discord Provided Link**. Set the User Install scope to `applications.commands` and the Guild Install scopes to `bot` and `applications.commands`. Use the link to choose **Add to My Apps** or **Add to Server**. Give it View Channel, Send Messages, and Attach Files in the channels where it will run. Enable Send Messages in Threads if you use it in threads. The bot uses the Guilds intent and requires no privileged intents.
 2. Copy `.env.example` to `.env` and fill in the settings below.
 3. Run `docker compose up -d --build`. Use `docker compose logs -f bot` to check startup and command registration.
 
@@ -14,10 +14,12 @@ A Discord bot that turns supported media links into public download cards using 
 | `ADMIN_USER_ID` | Your Discord user ID. Enable Developer Mode, then use Copy User ID on your profile. |
 | `COBALT_API_URL` | Base URL of your Cobalt instance |
 | `COBALT_API_KEY` | Instance API key. Leave it empty if the instance allows unauthenticated requests. |
-| `DISCORD_GUILD_ID` | Optional server ID for server-only registration. Leave empty for global registration. |
+| `DISCORD_GUILD_ID` | Optional server ID for server-only registration. Leave empty for global registration and User Install support. |
 | `MAX_ATTACHMENT_MIB` | Optional per-file upload cap, from 1 to 100 MiB. Defaults to 25 MiB. Discord may impose a lower limit. |
 
 Use a Cobalt instance you operate or have permission to use. Cobalt tunnel links need to be reachable by Discord users. When media is too large or the bot cannot fetch or upload it, the card still includes the download link. Cobalt links may expire.
+
+Downloads and help are available in server channels and DMs. Server stats and operator commands are available in servers.
 
 Startup replaces the slash command list for this bot in the chosen scope. If you switch scopes, commands in the previous scope may need to be removed separately.
 
@@ -31,9 +33,9 @@ Startup replaces the slash command list for this bot in the chosen scope. If you
 | `/admin status` | Check the bot's uptime and the Cobalt API's availability. |
 | `/help` | View usage and an example. |
 
-Replies are public, including operator command output. Only `ADMIN_USER_ID` can run operator commands or change the date range on a cross-server stats card.
+The bot requests public replies, including operator command output. In servers where the bot is only installed to a user account, Discord limits replies to the invoking user if **Use External Apps** is disabled. Install the bot to the server for public replies there. The bot uses the Gateway, so leave the Interactions Endpoint URL blank. Only `ADMIN_USER_ID` can run operator commands or change the date range on a cross-server stats card.
 
-Stats count one result per processed `/download` command. A posted picker or download link counts as successful. Picker selections and file uploads do not add extra attempts. SQLite stores the interaction ID, server ID, timestamp, and outcome. The Compose volume preserves stats across restarts.
+Stats count one result per processed `/download` command. A posted picker or download link counts as successful. Picker selections and file uploads do not add extra attempts. SQLite stores the interaction ID, server ID when applicable, timestamp, and outcome. Downloads in DMs count toward operator totals only. The Compose volume preserves stats across restarts.
 
 ## Develop locally
 

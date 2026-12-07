@@ -60,7 +60,8 @@ async function showDownload(interaction: ChatInputCommandInteraction | StringSel
   await interaction.editReply(downloadView(item));
 }
 
-async function download(interaction: ChatInputCommandInteraction, guildId: string) {
+async function download(interaction: ChatInputCommandInteraction) {
+  const guildId = interaction.guildId;
   if (active >= activeLimit) {
     await interaction.reply(busy());
     return;
@@ -99,13 +100,13 @@ async function download(interaction: ChatInputCommandInteraction, guildId: strin
 
 async function handleCommand(interaction: ChatInputCommandInteraction) {
   const guildId = interaction.guildId;
-  if (!guildId) return;
   switch (interaction.commandName) {
     case 'download':
-      return download(interaction, guildId);
+      return download(interaction);
     case 'help':
       return interaction.reply(helpView());
     case 'stats':
+      if (!guildId) return interaction.reply(problem('Server channel required', 'Use this command in a server.'));
       return interaction.reply(statsView('7d', stats.read('7d', guildId), false));
     case 'admin':
       if (interaction.user.id !== admin) return interaction.reply(forbidden());
@@ -118,11 +119,10 @@ async function handleCommand(interaction: ChatInputCommandInteraction) {
 }
 
 async function handleComponent(interaction: ButtonInteraction | StringSelectMenuInteraction) {
-  if (!interaction.guildId) return;
   const [action, id, position] = interaction.customId.split(':');
   if (action === 'stats' && interaction.isStringSelectMenu()) {
     const global = id === 'global';
-    if (!global && id !== 'guild') return;
+    if (!global && (id !== 'guild' || !interaction.guildId)) return;
     if (global && interaction.user.id !== admin) return interaction.reply(forbidden());
     const value = interaction.values[0];
     if (!Object.hasOwn(periods, value)) return;
@@ -174,13 +174,13 @@ client.once('clientReady', async ready => {
     const payload = commands.map(command => command.toJSON());
     if (guild) {
       const server = await ready.guilds.fetch(guild);
-      await server.commands.set(payload.map(({ contexts: _contexts, ...command }) => command));
+      await server.commands.set(payload.map(({ contexts: _contexts, integration_types: _types, ...command }) => command));
     } else {
       await ready.application.commands.set(payload);
     }
     console.log(`Ready as ${ready.user.tag}. Registered ${payload.length} commands.`);
   } catch {
-    console.error('Slash command registration failed. Check the bot installation and DISCORD_GUILD_ID.');
+    console.error('Slash command registration failed. Check that User Install and Guild Install are enabled, or check DISCORD_GUILD_ID for guild-only mode.');
     process.exit(1);
   }
 });

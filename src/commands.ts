@@ -1,4 +1,4 @@
-import { InteractionContextType, SlashCommandBuilder } from 'discord.js';
+import { ApplicationIntegrationType, InteractionContextType, SlashCommandBuilder } from 'discord.js';
 
 export const commands = [
   new SlashCommandBuilder().setName('download').setDescription('Download media from a link')
@@ -15,4 +15,11 @@ export const commands = [
     .addSubcommand(command => command.setName('stats').setDescription('View totals and errors across all servers'))
     .addSubcommand(command => command.setName('status').setDescription('Check Cobalt availability and bot uptime')),
   new SlashCommandBuilder().setName('help').setDescription('See how to use Cobalt downloads'),
-].map(command => command.setContexts(InteractionContextType.Guild));
+].map(command => {
+  const contexts = [InteractionContextType.Guild];
+  if (command.name === 'download' || command.name === 'help') {
+    contexts.push(InteractionContextType.BotDM, InteractionContextType.PrivateChannel);
+  }
+  return command.setIntegrationTypes(ApplicationIntegrationType.GuildInstall, ApplicationIntegrationType.UserInstall)
+    .setContexts(...contexts);
+});
