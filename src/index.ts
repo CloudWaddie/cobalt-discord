@@ -1,5 +1,5 @@
 import {
-  AttachmentBuilder, Client, GatewayIntentBits, type ChatInputCommandInteraction,
+  AttachmentBuilder, Client, DefaultRestOptions, GatewayIntentBits, type ChatInputCommandInteraction,
   type ButtonInteraction, type StringSelectMenuInteraction,
 } from 'discord.js';
 import { closeAttachments, fetchAttachment } from './attachment.js';
@@ -22,7 +22,16 @@ if (!token || !admin || !snowflake.test(admin) || (guild && !snowflake.test(guil
 
 const cobalt = createCobalt(endpoint, process.env.COBALT_API_KEY?.trim() ?? '');
 const stats = openStats();
-const client = new Client({ intents: [GatewayIntentBits.Guilds] });
+const requestMultipart = fetch as unknown as typeof DefaultRestOptions.makeRequest;
+const client = new Client({
+  intents: [GatewayIntentBits.Guilds],
+  rest: {
+    // Send multipart bodies with the same Node implementation that creates the FormData.
+    makeRequest: (url, init) => init.body instanceof FormData
+      ? requestMultipart(url, init)
+      : DefaultRestOptions.makeRequest(url, init),
+  },
+});
 const pickers = new Map<string, { items: Media[]; expires: number }>();
 const pickerLifetime = 10 * 60_000;
 const cleanup = setInterval(() => {
