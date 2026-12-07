@@ -1,0 +1,10 @@
+services:
+  bot:
+    build: .
+    init: true
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - stats:/app/data
+volumes:
+  stats:

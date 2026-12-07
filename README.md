@@ -1,0 +1,42 @@
+# Cobalt Discord
+
+A Discord bot that turns supported media links into public download cards using Discord Components V2. Each result includes a download link. When the media fits the smaller of Discord's per-interaction upload limit and the bot's configured cap, the bot also attaches it to the card.
+
+## Run with Docker Compose
+
+1. Create a bot in the [Discord Developer Portal](https://discord.com/developers/applications). Install it in your server with the `bot` and `applications.commands` scopes. Give it View Channel, Send Messages, and Attach Files in the channels where it will run. Enable Send Messages in Threads if you use it in threads. The bot uses the Guilds intent and requires no privileged intents.
+2. Copy `.env.example` to `.env` and fill in the settings below.
+3. Run `docker compose up -d --build`. Use `docker compose logs -f bot` to check startup and command registration.
+
+| Setting | Value |
+| --- | --- |
+| `DISCORD_TOKEN` | Bot token from the Discord Developer Portal |
+| `ADMIN_USER_ID` | Your Discord user ID. Enable Developer Mode, then use Copy User ID on your profile. |
+| `COBALT_API_URL` | Base URL of your Cobalt instance |
+| `COBALT_API_KEY` | Instance API key. Leave it empty if the instance allows unauthenticated requests. |
+| `DISCORD_GUILD_ID` | Optional server ID for server-only registration. Leave empty for global registration. |
+| `MAX_ATTACHMENT_MIB` | Optional per-file upload cap, from 1 to 100 MiB. Defaults to 25 MiB. Discord may impose a lower limit. |
+
+Use a Cobalt instance you operate or have permission to use. Cobalt tunnel links need to be reachable by Discord users. When media is too large or the bot cannot fetch or upload it, the card still includes the download link. Cobalt links may expire.
+
+Startup replaces the slash command list for this bot in the chosen scope. If you switch scopes, commands in the previous scope may need to be removed separately.
+
+## Commands
+
+| Command | Behavior |
+| --- | --- |
+| `/download url [mode] [quality]` | Get the file, or choose from multiple files on a public picker card. Pickers remain active for up to ten minutes while the bot stays online. |
+| `/stats` | View your server's requests, successful results, failures, and success rate over 7 days, 30 days, or all time. |
+| `/admin stats` | View totals across servers and the five most frequent error codes. |
+| `/admin status` | Check the bot's uptime and the Cobalt API's availability. |
+| `/help` | View usage and an example. |
+
+Replies are public, including operator command output. Only `ADMIN_USER_ID` can run operator commands or change the date range on a cross-server stats card.
+
+Stats count one result per processed `/download` command. A posted picker or download link counts as successful. Picker selections and file uploads do not add extra attempts. SQLite stores the interaction ID, server ID, timestamp, and outcome. The Compose volume preserves stats across restarts.
+
+## Develop locally
+
+Use Node.js 24 or newer. Run `npm ci`, `npm run build`, then `npm start` with your `.env` in place.
+
+[Cobalt API documentation](https://github.com/zImPatrick/cobalt/blob/meowing.de/docs/api.md)
