@@ -46,22 +46,23 @@ async function showDownload(interaction: ChatInputCommandInteraction | StringSel
   const limit = Math.min(interaction.attachmentSizeLimit || 10 * 1024 ** 2, maxMiB * 1024 ** 2);
   let nextUpdate = performance.now() + 1_000;
   let pendingUpdate: Promise<void> | undefined;
-  const file = await fetchAttachment(item.url, limit, (received, total) => {
+  const file = await fetchAttachment(item.url, limit, (received, total, estimated) => {
     const now = performance.now();
     if (pendingUpdate || now < nextUpdate) return;
     nextUpdate = now + 2_000;
-    pendingUpdate = interaction.editReply(attachmentProgress(received, total))
+    pendingUpdate = interaction.editReply(attachmentProgress(received, total, estimated))
       .then(() => {}, () => {})
       .finally(() => { pendingUpdate = undefined; });
   });
   await pendingUpdate;
   if (file) {
     const extension = file.type && mimeExtensions[file.type];
-    const filename = extension && !/\.[a-z0-9]{1,8}$/i.test(item.filename)
-      ? `${item.filename}.${extension}` : item.filename;
+    const baseName = file.filename ?? item.filename;
+    const filename = extension && !/\.[a-z0-9]{1,8}$/i.test(baseName)
+      ? `${baseName}.${extension}` : baseName;
     const attachment = new AttachmentBuilder(file.buffer, { name: filename });
     try {
-      await interaction.editReply(downloadView({ ...item, filename }, attachment));
+      await interaction.editReply(downloadView({ ...item, filename }, attachment, file.buffer.length));
       return;
     } catch {
       // Discord can reject an upload even when it fits the advertised limit.

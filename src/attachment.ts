@@ -1,7 +1,8 @@
 import { lookup } from 'node:dns';
 import { Agent, fetch } from 'undici';
+import { parse as parseDisposition } from 'content-disposition';
 import ipaddr from 'ipaddr.js';
-import { httpUrl } from './cobalt.js';
+import { httpUrl, safeFilename } from './cobalt.js';
 
 function isPublic(address: string) {
   return ipaddr.process(address).range() === 'unicast';
@@ -25,10 +26,10 @@ const dispatcher = new Agent({
 export async function fetchAttachment(
   link: string,
   limit: number,
-  onProgress?: (received: number, total: number | undefined) => void,
+  onProgress?: (received: number, total: number | undefined, estimated: boolean) => void,
 ) {
   let next = link;
-  const signal = AbortSignal.timeout(12_000);
+  const signal = AbortSignal.timeout(45_000);
   try {
     for (let redirects = 0; redirects <= 4; redirects++) {
       const url = httpUrl(next);
@@ -49,9 +50,22 @@ export async function fetchAttachment(
       const encoding = response.headers.get('content-encoding');
       const total = Number.isSafeInteger(length) && length > 0 && (!encoding || encoding === 'identity')
         ? length : undefined;
+      const estimate = Number(response.headers.get('estimated-content-length'));
+      const approximate = total === undefined && Number.isSafeInteger(estimate) && estimate > 0;
+      const disposition = response.headers.get('content-disposition');
+      let filename: string | undefined;
+      if (disposition) {
+        try {
+          const parsed = parseDisposition(disposition);
+          if (parsed.type === 'attachment') filename = safeFilename(parsed.parameters.filename);
+        } catch {
+          // A malformed header should not prevent an otherwise valid download.
+        }
+      }
       const type = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
       const mediaType = type && /^(audio|video|image)\//.test(type) && type !== 'image/svg+xml';
-      if (!response.ok || !response.body || (!mediaType && type !== 'application/octet-stream')
+      const namedMedia = !type && filename && /\.(mp4|webm|mov|mkv|m4a|mp3|ogg|opus|wav|flac|aac|jpe?g|png|webp|gif|avif|heic)$/i.test(filename);
+      if (!response.ok || !response.body || (!mediaType && type !== 'application/octet-stream' && !namedMedia)
         || (total !== undefined && total > limit)) {
         await response.body?.cancel();
         return;
@@ -70,12 +84,12 @@ export async function fetchAttachment(
             return;
           }
           chunks.push(value);
-          onProgress?.(size, total);
+          onProgress?.(size, approximate ? estimate : total, approximate);
         }
       } finally {
         reader.releaseLock();
       }
-      if (size) return { buffer: Buffer.concat(chunks, size), type };
+      if (size) return { buffer: Buffer.concat(chunks, size), type, filename };
     }
   } catch {
     // The public link is still available when the media cannot be attached.

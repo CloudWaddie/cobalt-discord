@@ -17,7 +17,7 @@ A Discord bot that turns supported media links into public download cards using 
 | `DISCORD_GUILD_ID` | Optional server ID for server-only registration. Leave empty for global registration and User Install support. |
 | `MAX_ATTACHMENT_MIB` | Optional per-file upload cap, from 1 to 100 MiB. Defaults to 25 MiB. Discord may impose a lower limit. |
 
-Use a Cobalt instance you operate or have permission to use. Cobalt tunnel links need to be reachable by Discord users. When media is too large or the bot cannot fetch or upload it, the card still includes the download link. Cobalt links may expire. Longer attachment transfers update the reply with a progress bar when the server reports the file size, or show the amount downloaded when the size is unknown.
+Use a Cobalt instance you operate or have permission to use. Cobalt tunnel links need to be reachable by Discord users. When media is too large or the bot cannot fetch or upload it, the card still includes the download link. Cobalt links may expire. Longer attachment transfers update the reply with a progress bar when the server reports a file size or an estimate, or show the amount downloaded when the size is unknown. The bot allows up to 45 seconds to fetch an attachment.
 
 All commands are available in server channels and DMs with User Install and global command registration.
 
@@ -27,10 +27,10 @@ Startup replaces the slash command list for this bot in the chosen scope. If you
 
 | Command | Behavior |
 | --- | --- |
-| `/download url [mode] [quality]` | Get the file, or choose from multiple files on a public picker card. Pickers remain active for up to ten minutes while the bot stays online. |
-| `/stats` | View requests, successful results, failures, and success rate over 7 days, 30 days, or all time. In a server it shows server activity. In DMs it shows your own activity. |
+| `/download url [mode] [quality]` | Get the file, or choose from multiple files on a public picker card with thumbnails where available. Pickers remain active for up to ten minutes while the bot stays online. |
+| `/stats` | View a PNG activity graph, request totals, and success rate over 7 days, 30 days, or all time. In a server it shows server activity. In DMs it shows your own activity. |
 | `/admin stats` | View bot-wide totals and the five most frequent error codes. |
-| `/admin status` | Check the bot's uptime and the Cobalt API's availability. |
+| `/admin status` | Check uptime, API latency, Cobalt version, build, and supported services. |
 | `/help` | View usage and an example. |
 
 The bot requests public replies, including operator command output. In servers where the bot is only installed to a user account, Discord limits replies to the invoking user if **Use External Apps** is disabled. Install the bot to the server for public replies there. The bot uses the Gateway, so leave the Interactions Endpoint URL blank. Only `ADMIN_USER_ID` can run operator commands or change the date range on a cross-server stats card.
