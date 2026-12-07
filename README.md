@@ -17,7 +17,7 @@ A Discord bot that turns supported media links into public download cards using 
 | `DISCORD_GUILD_ID` | Optional server ID for server-only registration. Leave empty for global registration and User Install support. |
 | `MAX_ATTACHMENT_MIB` | Optional per-file upload cap, from 1 to 100 MiB. Defaults to 25 MiB. Discord may impose a lower limit. |
 
-Use a Cobalt instance you operate or have permission to use. Cobalt tunnel links need to be reachable by Discord users. When media is too large or the bot cannot fetch or upload it, the card still includes the download link. Cobalt links may expire.
+Use a Cobalt instance you operate or have permission to use. Cobalt tunnel links need to be reachable by Discord users. When media is too large or the bot cannot fetch or upload it, the card still includes the download link. Cobalt links may expire. Longer attachment transfers update the reply with a progress bar when the server reports the file size, or show the amount downloaded when the size is unknown.
 
 Downloads and help are available in server channels and DMs. Server stats and operator commands are available in servers.
 

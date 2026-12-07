@@ -6,7 +6,7 @@ import { closeAttachments, fetchAttachment } from './attachment.js';
 import { createCobalt, DownloadError, httpUrl, type Media } from './cobalt.js';
 import { commands } from './commands.js';
 import { openStats, periods, type Period } from './stats.js';
-import { downloadView, helpView, pickerView, problem, processing, statsView, statusView } from './views.js';
+import { attachmentProgress, downloadView, helpView, pickerView, problem, processing, statsView, statusView } from './views.js';
 
 const token = process.env.DISCORD_TOKEN?.trim();
 const admin = process.env.ADMIN_USER_ID?.trim();
@@ -44,7 +44,17 @@ const activeLimit = 3;
 
 async function showDownload(interaction: ChatInputCommandInteraction | StringSelectMenuInteraction, item: Media) {
   const limit = Math.min(interaction.attachmentSizeLimit || 10 * 1024 ** 2, maxMiB * 1024 ** 2);
-  const file = await fetchAttachment(item.url, limit);
+  let nextUpdate = performance.now() + 1_000;
+  let pendingUpdate: Promise<void> | undefined;
+  const file = await fetchAttachment(item.url, limit, (received, total) => {
+    const now = performance.now();
+    if (pendingUpdate || now < nextUpdate) return;
+    nextUpdate = now + 2_000;
+    pendingUpdate = interaction.editReply(attachmentProgress(received, total))
+      .then(() => {}, () => {})
+      .finally(() => { pendingUpdate = undefined; });
+  });
+  await pendingUpdate;
   if (file) {
     const extension = file.type && mimeExtensions[file.type];
     const filename = extension && !/\.[a-z0-9]{1,8}$/i.test(item.filename)

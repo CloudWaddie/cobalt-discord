@@ -26,6 +26,22 @@ function message(container: ContainerBuilder) {
 export const processing = (title = 'Preparing your download') =>
   message(card(title, 'Working on your request…'));
 
+export function attachmentProgress(received: number, total?: number) {
+  const format = (bytes: number) => bytes >= 1024 ** 2
+    ? `${(bytes / 1024 ** 2).toFixed(1)} MiB`
+    : `${Math.ceil(bytes / 1024)} KiB`;
+  const hasTotal = total !== undefined && total >= received;
+  const box = card('Downloading attachment', hasTotal
+    ? `**${format(received)}** of **${format(total)}**`
+    : `**${format(received)}** downloaded`);
+  if (hasTotal) {
+    const percent = Math.min(100, Math.floor(100 * received / total));
+    const filled = Math.floor(percent / 5);
+    box.addTextDisplayComponents(text(`\`${'█'.repeat(filled)}${'░'.repeat(20 - filled)}\` **${percent}%**`));
+  }
+  return message(box);
+}
+
 export function problem(title: string, description: string) {
   return message(card(title, description, colors.rose));
 }

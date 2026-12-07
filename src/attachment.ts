@@ -22,7 +22,11 @@ const dispatcher = new Agent({
   },
 });
 
-export async function fetchAttachment(link: string, limit: number) {
+export async function fetchAttachment(
+  link: string,
+  limit: number,
+  onProgress?: (received: number, total: number | undefined) => void,
+) {
   let next = link;
   const signal = AbortSignal.timeout(12_000);
   try {
@@ -41,10 +45,14 @@ export async function fetchAttachment(link: string, limit: number) {
         continue;
       }
 
+      const length = Number(response.headers.get('content-length'));
+      const encoding = response.headers.get('content-encoding');
+      const total = Number.isSafeInteger(length) && length > 0 && (!encoding || encoding === 'identity')
+        ? length : undefined;
       const type = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
       const mediaType = type && /^(audio|video|image)\//.test(type) && type !== 'image/svg+xml';
       if (!response.ok || !response.body || (!mediaType && type !== 'application/octet-stream')
-        || Number(response.headers.get('content-length')) > limit) {
+        || (total !== undefined && total > limit)) {
         await response.body?.cancel();
         return;
       }
@@ -62,6 +70,7 @@ export async function fetchAttachment(link: string, limit: number) {
             return;
           }
           chunks.push(value);
+          onProgress?.(size, total);
         }
       } finally {
         reader.releaseLock();
