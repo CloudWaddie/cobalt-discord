@@ -10,16 +10,11 @@ export const commands = [
       { name: 'Best available', value: 'max' },
       ...['4320', '2160', '1440', '1080', '720', '480', '360', '240', '144'].map(value => ({ name: `${value}p`, value })),
     )),
-  new SlashCommandBuilder().setName('stats').setDescription('View download statistics for this server'),
+  new SlashCommandBuilder().setName('stats').setDescription('View server or personal download statistics'),
   new SlashCommandBuilder().setName('admin').setDescription('Bot operator commands')
-    .addSubcommand(command => command.setName('stats').setDescription('View totals and errors across all servers'))
+    .addSubcommand(command => command.setName('stats').setDescription('View bot-wide download totals and errors'))
     .addSubcommand(command => command.setName('status').setDescription('Check Cobalt availability and bot uptime')),
   new SlashCommandBuilder().setName('help').setDescription('See how to use Cobalt downloads'),
-].map(command => {
-  const contexts = [InteractionContextType.Guild];
-  if (command.name === 'download' || command.name === 'help') {
-    contexts.push(InteractionContextType.BotDM, InteractionContextType.PrivateChannel);
-  }
-  return command.setIntegrationTypes(ApplicationIntegrationType.GuildInstall, ApplicationIntegrationType.UserInstall)
-    .setContexts(...contexts);
-});
+].map(command => command
+  .setIntegrationTypes(ApplicationIntegrationType.GuildInstall, ApplicationIntegrationType.UserInstall)
+  .setContexts(InteractionContextType.Guild, InteractionContextType.BotDM, InteractionContextType.PrivateChannel));

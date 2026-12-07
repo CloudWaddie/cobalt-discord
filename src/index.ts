@@ -5,7 +5,7 @@ import {
 import { closeAttachments, fetchAttachment } from './attachment.js';
 import { createCobalt, DownloadError, httpUrl, type Media } from './cobalt.js';
 import { commands } from './commands.js';
-import { openStats, periods, type Period } from './stats.js';
+import { openStats, periods, type Period, type StatsScope } from './stats.js';
 import { attachmentProgress, downloadView, helpView, pickerView, problem, processing, statsView, statusView } from './views.js';
 
 const token = process.env.DISCORD_TOKEN?.trim();
@@ -81,7 +81,7 @@ async function download(interaction: ChatInputCommandInteraction) {
     const url = httpUrl(interaction.options.getString('url', true));
     if (!url) {
       await interaction.reply(problem('Invalid link', 'Enter a full http or https media link.'));
-      stats.record(interaction.id, guildId, 'bot.invalid_url');
+      stats.record(interaction.id, guildId, interaction.user.id, 'bot.invalid_url');
       return;
     }
     await interaction.reply(processing());
@@ -97,12 +97,12 @@ async function download(interaction: ChatInputCommandInteraction) {
         await interaction.editReply(pickerView(interaction.id, result.items, 0));
       }
     } catch (error) {
-      stats.record(interaction.id, guildId, error instanceof DownloadError ? error.code : 'bot.delivery');
+      stats.record(interaction.id, guildId, interaction.user.id, error instanceof DownloadError ? error.code : 'bot.delivery');
       if (!(error instanceof DownloadError)) throw error;
       await interaction.editReply(problem('Download unavailable', error.message));
       return;
     }
-    stats.record(interaction.id, guildId, null);
+    stats.record(interaction.id, guildId, interaction.user.id, null);
   } finally {
     active--;
   }
@@ -115,13 +115,15 @@ async function handleCommand(interaction: ChatInputCommandInteraction) {
       return download(interaction);
     case 'help':
       return interaction.reply(helpView());
-    case 'stats':
-      if (!guildId) return interaction.reply(problem('Server channel required', 'Use this command in a server.'));
-      return interaction.reply(statsView('7d', stats.read('7d', guildId), false));
+    case 'stats': {
+      const scope: StatsScope = guildId ? { kind: 'guild', id: guildId } : { kind: 'personal', id: interaction.user.id };
+      return interaction.reply(statsView('7d', stats.read('7d', scope), scope));
+    }
     case 'admin':
       if (interaction.user.id !== admin) return interaction.reply(forbidden());
       if (interaction.options.getSubcommand() === 'stats') {
-        return interaction.reply(statsView('7d', stats.read('7d', null), true));
+        const scope = { kind: 'global' } as const;
+        return interaction.reply(statsView('7d', stats.read('7d', scope), scope));
       }
       await interaction.reply(processing('Checking bot status'));
       return interaction.editReply(statusView(await cobalt.status(), process.uptime()));
@@ -131,13 +133,24 @@ async function handleCommand(interaction: ChatInputCommandInteraction) {
 async function handleComponent(interaction: ButtonInteraction | StringSelectMenuInteraction) {
   const [action, id, position] = interaction.customId.split(':');
   if (action === 'stats' && interaction.isStringSelectMenu()) {
-    const global = id === 'global';
-    if (!global && (id !== 'guild' || !interaction.guildId)) return;
-    if (global && interaction.user.id !== admin) return interaction.reply(forbidden());
+    let scope: StatsScope;
+    if (id === 'global') {
+      if (interaction.user.id !== admin) return interaction.reply(forbidden());
+      scope = { kind: 'global' };
+    } else if (id === 'guild' && interaction.guildId) {
+      scope = { kind: 'guild', id: interaction.guildId };
+    } else if (id === 'personal') {
+      if (position !== interaction.user.id) {
+        return interaction.reply(problem('Personal statistics', 'Use `/stats` to view your own download activity.'));
+      }
+      scope = { kind: 'personal', id: interaction.user.id };
+    } else {
+      return;
+    }
     const value = interaction.values[0];
     if (!Object.hasOwn(periods, value)) return;
     const period = value as Period;
-    return interaction.update(statsView(period, stats.read(period, global ? null : interaction.guildId), global));
+    return interaction.update(statsView(period, stats.read(period, scope), scope));
   }
   if (action !== 'pick' && action !== 'page') return;
   const picker = pickers.get(id);

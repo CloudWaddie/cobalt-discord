@@ -4,7 +4,7 @@ import {
   type AttachmentBuilder,
 } from 'discord.js';
 import type { Media } from './cobalt.js';
-import { periods, type Period, type openStats } from './stats.js';
+import { periods, type Period, type StatsScope, type openStats } from './stats.js';
 
 const colors = { lavender: 0x9b87f5, mint: 0x58c9a0, rose: 0xe0788a };
 const text = (content: string) => new TextDisplayBuilder().setContent(content);
@@ -85,21 +85,23 @@ export function pickerView(id: string, items: Media[], page: number) {
   return message(box);
 }
 
-export function statsView(period: Period, totals: ReturnType<ReturnType<typeof openStats>['read']>, global: boolean) {
+export function statsView(period: Period, totals: ReturnType<ReturnType<typeof openStats>['read']>, scope: StatsScope) {
   const { requests, failures, errors } = totals;
   const number = new Intl.NumberFormat('en');
   const fmt = (value: number) => number.format(value);
   const success = requests - failures;
   const rate = requests ? `${(100 * success / requests).toFixed(1)}%` : '—';
-  const box = card(global ? 'Bot statistics' : 'Server statistics', periods[period].label)
+  const titles = { global: 'Bot statistics', guild: 'Server statistics', personal: 'Your download statistics' };
+  const box = card(titles[scope.kind], periods[period].label)
     .addSeparatorComponents(divider())
     .addTextDisplayComponents(text(`**${fmt(requests)}** requests  ·  **${fmt(success)}** successful  ·  **${fmt(failures)}** failed\n**${rate}** success rate`));
-  if (global && errors.length) {
+  if (scope.kind === 'global' && errors.length) {
     box.addSeparatorComponents(divider()).addTextDisplayComponents(text(
       '### Most frequent errors\n' + errors.map(({ error, count }) => `\`${error}\`  ·  ${fmt(count)}`).join('\n'),
     ));
   }
-  const menu = new StringSelectMenuBuilder().setCustomId(global ? 'stats:global' : 'stats:guild')
+  const controlId = scope.kind === 'personal' ? `stats:personal:${scope.id}` : `stats:${scope.kind}`;
+  const menu = new StringSelectMenuBuilder().setCustomId(controlId)
     .setPlaceholder('Change date range')
     .addOptions(Object.entries(periods).map(([value, item]) => ({
       value, label: item.label, default: value === period,
@@ -117,5 +119,5 @@ export function statusView(latency: number | null, uptimeSeconds: number) {
 export function helpView() {
   return message(card('Cobalt downloads', 'Use `/download` with a media link. Add a mode for audio or muted video, or choose a video quality.')
     .addSeparatorComponents(divider())
-    .addTextDisplayComponents(text('**Example**\n`/download url:<media link> mode:Audio only`\n\n**/stats** shows download activity for this server.')));
+    .addTextDisplayComponents(text('**Example**\n`/download url:<media link> mode:Audio only`\n\n**/stats** shows server activity in a server or your own activity in DMs.')));
 }

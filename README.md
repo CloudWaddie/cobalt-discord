@@ -19,7 +19,7 @@ A Discord bot that turns supported media links into public download cards using 
 
 Use a Cobalt instance you operate or have permission to use. Cobalt tunnel links need to be reachable by Discord users. When media is too large or the bot cannot fetch or upload it, the card still includes the download link. Cobalt links may expire. Longer attachment transfers update the reply with a progress bar when the server reports the file size, or show the amount downloaded when the size is unknown.
 
-Downloads and help are available in server channels and DMs. Server stats and operator commands are available in servers.
+All commands are available in server channels and DMs with User Install and global command registration.
 
 Startup replaces the slash command list for this bot in the chosen scope. If you switch scopes, commands in the previous scope may need to be removed separately.
 
@@ -28,14 +28,14 @@ Startup replaces the slash command list for this bot in the chosen scope. If you
 | Command | Behavior |
 | --- | --- |
 | `/download url [mode] [quality]` | Get the file, or choose from multiple files on a public picker card. Pickers remain active for up to ten minutes while the bot stays online. |
-| `/stats` | View your server's requests, successful results, failures, and success rate over 7 days, 30 days, or all time. |
-| `/admin stats` | View totals across servers and the five most frequent error codes. |
+| `/stats` | View requests, successful results, failures, and success rate over 7 days, 30 days, or all time. In a server it shows server activity. In DMs it shows your own activity. |
+| `/admin stats` | View bot-wide totals and the five most frequent error codes. |
 | `/admin status` | Check the bot's uptime and the Cobalt API's availability. |
 | `/help` | View usage and an example. |
 
 The bot requests public replies, including operator command output. In servers where the bot is only installed to a user account, Discord limits replies to the invoking user if **Use External Apps** is disabled. Install the bot to the server for public replies there. The bot uses the Gateway, so leave the Interactions Endpoint URL blank. Only `ADMIN_USER_ID` can run operator commands or change the date range on a cross-server stats card.
 
-Stats count one result per processed `/download` command. A posted picker or download link counts as successful. Picker selections and file uploads do not add extra attempts. SQLite stores the interaction ID, server ID when applicable, timestamp, and outcome. Downloads in DMs count toward operator totals only. The Compose volume preserves stats across restarts.
+Stats count one result per processed `/download` command. A posted picker or download link counts as successful. Picker selections and file uploads do not add extra attempts. SQLite stores the interaction ID, Discord user ID, server ID when applicable, timestamp, and outcome. Requests logged before personal stats were added still count toward server and bot-wide totals. The Compose volume preserves stats across restarts.
 
 ## Develop locally
 

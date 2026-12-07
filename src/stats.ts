@@ -8,6 +8,7 @@ export const periods = {
 } as const;
 
 export type Period = keyof typeof periods;
+export type StatsScope = { kind: 'global' } | { kind: 'guild' | 'personal'; id: string };
 
 export function openStats() {
   mkdirSync('data', { recursive: true });
@@ -19,13 +20,28 @@ export function openStats() {
       interaction_id TEXT PRIMARY KEY,
       guild_id TEXT NOT NULL,
       created_at INTEGER NOT NULL,
-      error TEXT
+      error TEXT,
+      user_id TEXT
     );
     CREATE INDEX IF NOT EXISTS downloads_guild_time ON downloads(guild_id, created_at);
     CREATE INDEX IF NOT EXISTS downloads_time ON downloads(created_at);
   `);
-  const insert = db.prepare('INSERT OR IGNORE INTO downloads VALUES (?, ?, ?, ?)');
-  const scope = 'created_at >= ? AND (? IS NULL OR guild_id = ?)';
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    if (!db.prepare('PRAGMA table_info(downloads)').all().some(column => column.name === 'user_id')) {
+      db.exec('ALTER TABLE downloads ADD COLUMN user_id TEXT');
+    }
+    db.exec('CREATE INDEX IF NOT EXISTS downloads_user_time ON downloads(user_id, created_at); COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    db.close();
+    throw error;
+  }
+  const insert = db.prepare(`
+    INSERT OR IGNORE INTO downloads (interaction_id, guild_id, created_at, error, user_id)
+    VALUES (?, ?, ?, ?, ?)
+  `);
+  const scope = 'created_at >= $since AND ($guild IS NULL OR guild_id = $guild) AND ($user IS NULL OR user_id = $user)';
   const totals = db.prepare(`
     SELECT count(*) AS requests, count(error) AS failures
     FROM downloads WHERE ${scope}
@@ -37,18 +53,23 @@ export function openStats() {
   `);
 
   return {
-    record(id: string, guildId: string | null, error: string | null) {
-      insert.run(id, guildId ?? '', Date.now(), error);
+    record(id: string, guildId: string | null, userId: string, error: string | null) {
+      insert.run(id, guildId ?? '', Date.now(), error, userId);
     },
-    read(period: Period, guildId: string | null) {
+    read(period: Period, scope: StatsScope) {
       const { days } = periods[period];
       const since = days ? Date.now() - days * 86_400_000 : 0;
-      const { requests, failures } = totals.get(since, guildId, guildId) as {
+      const bindings = {
+        $since: since,
+        $guild: scope.kind === 'guild' ? scope.id : null,
+        $user: scope.kind === 'personal' ? scope.id : null,
+      };
+      const { requests, failures } = totals.get(bindings) as {
         requests: number; failures: number;
       };
       return {
         requests, failures,
-        errors: errors.all(since, guildId, guildId) as { error: string; count: number }[],
+        errors: errors.all(bindings) as { error: string; count: number }[],
       };
     },
     close: () => db.close(),
