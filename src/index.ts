@@ -3,6 +3,7 @@ import {
   type ButtonInteraction, type MessageComponentInteraction, type StringSelectMenuInteraction,
 } from 'discord.js';
 import { closeAttachments, fetchAttachment } from './attachment.js';
+import { processLocally } from './local.js';
 import { createCobalt, DownloadError, httpUrl, type Media } from './cobalt.js';
 import { commands } from './commands.js';
 import { avatar, banner, syncIcons } from './icons.js';
@@ -16,15 +17,18 @@ const token = process.env.DISCORD_TOKEN?.trim();
 const admin = process.env.ADMIN_USER_ID?.trim();
 const guild = process.env.DISCORD_GUILD_ID?.trim();
 const endpoint = httpUrl(process.env.COBALT_API_URL?.trim());
+const webValue = process.env.COBALT_WEB_URL?.trim();
+const web = webValue ? httpUrl(webValue) : undefined;
 const maxMiB = Number(process.env.MAX_ATTACHMENT_MIB ?? '25');
 const snowflake = /^\d{17,20}$/;
 if (!token || !admin || !snowflake.test(admin) || (guild && !snowflake.test(guild))
-  || !endpoint || endpoint.search || endpoint.hash || !Number.isInteger(maxMiB) || maxMiB < 1 || maxMiB > 100) {
-  console.error('Check DISCORD_TOKEN, ADMIN_USER_ID, DISCORD_GUILD_ID, COBALT_API_URL, and MAX_ATTACHMENT_MIB in .env.');
+  || !endpoint || endpoint.search || endpoint.hash || (webValue && (!web || web.search || web.hash))
+  || !Number.isInteger(maxMiB) || maxMiB < 1 || maxMiB > 100) {
+  console.error('Check DISCORD_TOKEN, ADMIN_USER_ID, DISCORD_GUILD_ID, COBALT_API_URL, COBALT_WEB_URL, and MAX_ATTACHMENT_MIB in .env.');
   process.exit(1);
 }
 
-const cobalt = createCobalt(endpoint, process.env.COBALT_API_KEY?.trim() ?? '');
+const cobalt = createCobalt(endpoint, process.env.COBALT_API_KEY?.trim() ?? '', web);
 const stats = openStats();
 const requestMultipart = fetch as unknown as typeof DefaultRestOptions.makeRequest;
 const client = new Client({
@@ -82,22 +86,26 @@ async function showDownload(
       .then(() => {}, () => {})
       .finally(() => { pendingUpdate = undefined; });
   };
-  let file = await fetchAttachment(item.url, limit, onProgress);
-  // Cobalt answers with an empty 200 when its server-side fetch or merge fails; a fresh link often works.
-  for (let attempt = 1; 'reason' in file && file.reason === 'empty' && refresh && attempt < 3; attempt++) {
+  const transfer = (media: Media) => media.local
+    ? processLocally(media.local, media.filename, limit, onProgress)
+    : fetchAttachment(media.url, limit, onProgress);
+  let file = await transfer(item);
+  // YouTube streams on Cobalt fail intermittently; fresh tunnels from a new request often work.
+  for (let attempt = 0; attempt < 2 && refresh && 'reason' in file && (file.reason === 'source' || file.reason === 'empty'); attempt++) {
     const fresh = await refresh().catch(() => undefined);
     if (!fresh) break;
     item = fresh;
-    file = await fetchAttachment(item.url, limit, onProgress);
+    file = await transfer(item);
   }
   await pendingUpdate;
-  if ('reason' in file && file.reason === 'empty') {
+  // An empty tunnel would also make the download link useless.
+  if ('reason' in file && file.reason === 'empty' && !item.local) {
     console.warn('Attachment transfer failed: Cobalt sent an empty file.');
     throw new DownloadError('cobalt.empty', 'Cobalt sent an empty file. Try again later, or choose another quality or mode.', 'Download came back empty');
   }
   if ('reason' in file) {
-    if (file.reason === 'source' || file.reason === 'timeout' || file.reason === 'format') {
-      console.warn(`Attachment transfer failed: ${file.diagnostic ?? file.reason}.`);
+    if (file.reason !== 'size') {
+      console.warn(`Attachment transfer failed: ${('diagnostic' in file && file.diagnostic) || file.reason}.`);
     }
     return interaction.editReply(downloadView(item, origin, { reason: file.reason, limit, lower }));
   }

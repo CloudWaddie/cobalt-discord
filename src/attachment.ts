@@ -23,13 +23,24 @@ const dispatcher = new Agent({
   },
 });
 
-export type AttachmentFailure = 'size' | 'format' | 'timeout' | 'source' | 'upload' | 'empty';
+export type AttachmentFailure = 'size' | 'format' | 'timeout' | 'source' | 'upload' | 'empty' | 'process';
+export type Progress = (received: number, total: number | undefined, estimated: boolean) => void;
 
-export async function fetchAttachment(
-  link: string,
-  limit: number,
-  onProgress?: (received: number, total: number | undefined, estimated: boolean) => void,
-) {
+// Cobalt tunnels sometimes fail on the first request, so retry them like the Cobalt web app does.
+export async function fetchAttachment(link: string, limit: number, onProgress?: Progress, anyType = false) {
+  let result = await fetchOnce(link, limit, onProgress, anyType);
+  for (let attempt = 0; attempt < 3 && retryable(result); attempt++) {
+    result = await fetchOnce(link, limit, onProgress, anyType);
+  }
+  return result;
+}
+
+function retryable(result: Awaited<ReturnType<typeof fetchOnce>>) {
+  if (!('reason' in result)) return false;
+  return result.reason === 'empty' || (result.reason === 'source' && 'diagnostic' in result && /^HTTP 5\d\d$/.test(result.diagnostic ?? ''));
+}
+
+async function fetchOnce(link: string, limit: number, onProgress: Progress | undefined, anyType: boolean) {
   let next = link;
   const signal = AbortSignal.timeout(45_000);
   try {
@@ -75,7 +86,7 @@ export async function fetchAttachment(
         await response.body.cancel();
         return { reason: 'size' } as const;
       }
-      if (!mediaType && type !== 'application/octet-stream' && !namedMedia) {
+      if (!anyType && !mediaType && type !== 'application/octet-stream' && !namedMedia) {
         await response.body.cancel();
         return { reason: 'format' } as const;
       }

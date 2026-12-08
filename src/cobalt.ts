@@ -1,6 +1,47 @@
 import { escapeMarkdown } from 'discord.js';
 
-export type Media = { url: string; filename: string; label?: string; thumbnail?: string };
+export type LocalJob = {
+  kind: 'merge' | 'mute' | 'remux' | 'audio' | 'gif';
+  tunnels: string[];
+  type?: string;
+  subtitles: boolean;
+  cover: boolean;
+  cropCover: boolean;
+  audio: { copy: boolean; format?: string; bitrate?: string };
+  metadata: [string, string][];
+};
+
+// The link is a Cobalt tunnel or redirect, or for local jobs a page where the user can get the file.
+export type Media = { url: string; filename: string; label?: string; thumbnail?: string; local?: LocalJob };
+
+const metadataTags = new Set(['album', 'composer', 'genre', 'copyright', 'title', 'artist', 'album_artist', 'track', 'date', 'sublanguage']);
+
+function localJob(result: any): LocalJob | undefined {
+  if (!['merge', 'mute', 'remux', 'audio', 'gif'].includes(result?.type) || !Array.isArray(result.tunnel)) return;
+  const tunnels = result.tunnel.map((value: unknown) => httpUrl(value)?.href);
+  if (!tunnels.length || tunnels.length > 4 || tunnels.some((value: string | undefined) => !value || value.length > 1600)) return;
+  const metadata = Object.entries(result.output?.metadata ?? {}).flatMap(([key, value]) => {
+    const cleaned = shortText(value, 200);
+    return metadataTags.has(key) && cleaned ? [[key, cleaned] as [string, string]] : [];
+  });
+  const type = shortText(result.output?.type, 60);
+  const format = shortText(result.audio?.format, 10);
+  const bitrate = shortText(result.audio?.bitrate, 10);
+  return {
+    kind: result.type,
+    tunnels,
+    type: type && /^[a-z]+\/[a-z0-9.+-]+$/i.test(type) ? type.toLowerCase() : undefined,
+    subtitles: result.output?.subtitles === true,
+    cover: result.audio?.cover === true,
+    cropCover: result.audio?.cropCover === true,
+    audio: {
+      copy: result.audio?.copy === true,
+      format: format && /^[a-z0-9]+$/.test(format) ? format : undefined,
+      bitrate: bitrate && /^\d{1,4}$/.test(bitrate) ? bitrate : undefined,
+    },
+    metadata,
+  };
+}
 
 export class DownloadError extends Error {
   constructor(readonly code: string, message: string, readonly title = 'Download unavailable') {
@@ -52,6 +93,9 @@ function errorCopy(code: string, status: number) {
   if (code.includes('rate') || status === 429) {
     return { title: 'Cobalt rate limit reached', message: 'Try again shortly.' };
   }
+  if (code.endsWith('.login')) {
+    return { title: 'Service is blocking Cobalt', message: 'The site asked the Cobalt server to sign in. Try again later.' };
+  }
   if (code.includes('unsupported')) {
     return { title: 'Unsupported link', message: 'Try a link from a supported service or choose another download mode.' };
   }
@@ -64,9 +108,11 @@ function errorCopy(code: string, status: number) {
   return { title: 'Download unavailable', message: 'Check the link and try again.' };
 }
 
-export function createCobalt(endpoint: URL, key: string) {
+export function createCobalt(endpoint: URL, key: string, web?: URL) {
   return {
-    async download(url: string, downloadMode: string, videoQuality?: string) {
+    async download(
+      url: string, downloadMode: string, videoQuality?: string, localProcessing = 'preferred',
+    ): Promise<{ type: 'file'; item: Media } | { type: 'picker'; items: Media[] }> {
       let response: Response;
       try {
         response = await fetch(endpoint, {
@@ -78,7 +124,7 @@ export function createCobalt(endpoint: URL, key: string) {
             'Content-Type': 'application/json',
             ...(key && { Authorization: `Api-Key ${key}` }),
           },
-          body: JSON.stringify({ url, downloadMode, videoQuality, localProcessing: 'disabled' }),
+          body: JSON.stringify({ url, downloadMode, videoQuality, localProcessing }),
         });
       } catch {
         throw new DownloadError('cobalt.connection', 'Try again shortly.', 'Cobalt did not respond');
@@ -122,12 +168,16 @@ export function createCobalt(endpoint: URL, key: string) {
         if (items.length) return { type: 'picker' as const, items };
       }
       if (result?.status === 'local-processing') {
-        const title = shortText(result.output?.metadata?.title, 120);
-        const artist = shortText(result.output?.metadata?.artist, 80);
-        const format = shortText(result.output?.type, 40);
-        const details = [title, artist, format].filter((value): value is string => Boolean(value));
-        const summary = details.length ? `\n${details.map(value => escapeMarkdown(value)).join(' · ')}` : '';
-        throw new DownloadError('cobalt.local_processing', `This media requires local conversion. Try a different download mode.${summary}`);
+        const job = localJob(result);
+        const filename = safeFilename(result.output?.filename);
+        if (job && filename) {
+          // Without a web app to link to, ask Cobalt for a server-side tunnel to use as the link.
+          const link = web
+            ? `${web.href}#${url}`
+            : localProcessing !== 'disabled' && await this.download(url, downloadMode, videoQuality, 'disabled')
+              .then(fallback => fallback.type === 'file' ? fallback.item.url : undefined, () => undefined);
+          if (link) return { type: 'file' as const, item: { url: link, filename, local: job } };
+        }
       }
       throw new DownloadError('cobalt.invalid_response', 'Cobalt did not return a usable download.');
     },

@@ -14,10 +14,11 @@ A Discord bot that turns supported media links into public download cards using 
 | `ADMIN_USER_ID` | Your Discord user ID. Enable Developer Mode, then use Copy User ID on your profile. |
 | `COBALT_API_URL` | Base URL of your Cobalt instance |
 | `COBALT_API_KEY` | Instance API key. Leave it empty if the instance allows unauthenticated requests. |
+| `COBALT_WEB_URL` | Optional URL of the Cobalt web app, such as `https://cobalt.example.com/`. Download buttons for media the bot converts itself open the link there. |
 | `DISCORD_GUILD_ID` | Optional server ID for server-only registration. Leave empty for global registration and User Install support. |
 | `MAX_ATTACHMENT_MIB` | Optional per-file upload cap, from 1 to 100 MiB. Defaults to 25 MiB. Discord may impose a lower limit. |
 
-Use a Cobalt instance you operate or have permission to use. Cobalt tunnel links need to be reachable by Discord users. When media is too large or the bot cannot fetch or upload it, the card still includes the download link. If Cobalt sends an empty file, which happens when its server-side fetch or merge fails, the bot requests a fresh link up to twice and then shows an error instead of a link. Cobalt links may expire. While it works, the reply shows a checklist of steps (find, download, upload) with a progress bar when the server reports a file size or an estimate, or the amount downloaded when the size is unknown. When a video is too large to attach, the card offers a button to retry at a lower quality. The bot allows up to 45 seconds to fetch an attachment.
+Use a Cobalt instance you operate or have permission to use. Cobalt tunnel links need to be reachable by Discord users. When media is too large or the bot cannot fetch or upload it, the card still includes the download link. When media needs merging or conversion, such as YouTube video with separate audio, the bot asks Cobalt for the source streams and converts them with ffmpeg, as the Cobalt web app does. The Docker image includes ffmpeg; install it yourself for local development. The download button for those files opens the Cobalt web app when `COBALT_WEB_URL` is set, otherwise a Cobalt server-side link. The bot retries failed Cobalt transfers and requests fresh links up to twice. If Cobalt still sends an empty file, the bot shows an error instead of a link. Cobalt links may expire. While it works, the reply shows a checklist of steps (find, download, upload) with a progress bar when the server reports a file size or an estimate, or the amount downloaded when the size is unknown. When a video is too large to attach, the card offers a button to retry at a lower quality. The bot allows up to 45 seconds to fetch an attachment.
 
 All commands are available in server channels and DMs with User Install and global command registration.
 
@@ -43,6 +44,6 @@ On startup the bot uploads its icons as application emojis named `cd_*` and remo
 
 ## Develop locally
 
-Use Node.js 24 or newer. Run `npm ci`, `npm run build`, then `npm start` with your `.env` in place.
+Use Node.js 24 or newer with ffmpeg on your PATH. Run `npm ci`, `npm run build`, then `npm start` with your `.env` in place.
 
 [Cobalt API documentation](https://github.com/zImPatrick/cobalt/blob/meowing.de/docs/api.md)

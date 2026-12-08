@@ -114,6 +114,7 @@ const fallbackNotes: Record<AttachmentFailure, string> = {
   source: 'The bot couldn’t fetch the file to attach it.',
   upload: 'Discord didn’t accept the attachment.',
   empty: 'Cobalt sent an empty file.',
+  process: 'The bot couldn’t convert the file.',
 };
 
 export function downloadView(item: Media, origin: Origin, options: {
