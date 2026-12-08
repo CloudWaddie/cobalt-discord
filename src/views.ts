@@ -1,20 +1,31 @@
 import {
   ActionRowBuilder, AttachmentBuilder, ButtonBuilder, ButtonStyle, ContainerBuilder, FileBuilder,
-  MediaGalleryBuilder, MediaGalleryItemBuilder, MessageFlags, SeparatorBuilder,
+  MediaGalleryBuilder, MediaGalleryItemBuilder, MessageFlags, SeparatorBuilder, SeparatorSpacingSize,
   SectionBuilder, StringSelectMenuBuilder, TextDisplayBuilder, ThumbnailBuilder, escapeMarkdown,
 } from 'discord.js';
 import type { AttachmentFailure } from './attachment.js';
 import { statsChart } from './chart.js';
 import type { CobaltStatus, Media } from './cobalt.js';
+import { buttonIcon, hasIcons, icon, type Icon } from './icons.js';
 import { periods, type Period, type StatsScope, type openStats } from './stats.js';
 
-const colors = { cobalt: 0x426dff, rose: 0xde8194 };
+const colors = { working: 0x426dff, ready: 0x2fb37a, partial: 0xe0a43a, error: 0xde8194 };
 const text = (content: string) => new TextDisplayBuilder().setContent(content);
-const divider = () => new SeparatorBuilder().setDivider(true);
+const divider = () => new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small);
+const gap = () => new SeparatorBuilder().setDivider(false).setSpacing(SeparatorSpacingSize.Small);
+const subtext = (...parts: (string | false | undefined)[]) => `-# ${parts.filter(Boolean).join(' · ')}`;
 
-function card(title: string, description: string, accent = colors.cobalt) {
+function button(label: string, iconKey?: Icon, style = ButtonStyle.Secondary) {
+  const builder = new ButtonBuilder().setLabel(label).setStyle(style);
+  const emoji = iconKey && buttonIcon(iconKey);
+  return emoji ? builder.setEmoji(emoji) : builder;
+}
+
+const row = (...buttons: ButtonBuilder[]) => new ActionRowBuilder<ButtonBuilder>().addComponents(buttons);
+
+function card(title: string, description?: string, accent = colors.working) {
   return new ContainerBuilder().setAccentColor(accent)
-    .addTextDisplayComponents(text(`## ${title}\n${description}`));
+    .addTextDisplayComponents(text(description ? `## ${title}\n${description}` : `## ${title}`));
 }
 
 function message(container: ContainerBuilder) {
@@ -25,54 +36,103 @@ function message(container: ContainerBuilder) {
   };
 }
 
-export const processing = (title = 'Preparing link', description = 'Waiting for Cobalt to prepare the media.') =>
-  message(card(title, description));
+/** Shows a reply only to the user who triggered it. */
+export const privately = <T extends ReturnType<typeof message>>(view: T) =>
+  ({ ...view, flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral } as const);
+
+const services: [RegExp, string][] = [
+  [/(^|\.)(youtube\.com|youtu\.be)$/, 'YouTube'], [/(^|\.)tiktok\.com$/, 'TikTok'],
+  [/(^|\.)instagram\.com$/, 'Instagram'], [/(^|\.)(x\.com|twitter\.com)$/, 'X'],
+  [/(^|\.)(reddit\.com|redd\.it)$/, 'Reddit'], [/(^|\.)soundcloud\.com$/, 'SoundCloud'],
+  [/(^|\.)twitch\.tv$/, 'Twitch'], [/(^|\.)vimeo\.com$/, 'Vimeo'], [/(^|\.)bsky\.app$/, 'Bluesky'],
+  [/(^|\.)(facebook\.com|fb\.watch)$/, 'Facebook'], [/(^|\.)(pinterest\.[a-z.]+|pin\.it)$/, 'Pinterest'],
+  [/(^|\.)tumblr\.com$/, 'Tumblr'], [/(^|\.)snapchat\.com$/, 'Snapchat'], [/(^|\.)dailymotion\.com$/, 'Dailymotion'],
+  [/(^|\.)(bilibili\.com|b23\.tv)$/, 'Bilibili'], [/(^|\.)streamable\.com$/, 'Streamable'],
+  [/(^|\.)loom\.com$/, 'Loom'], [/(^|\.)vk\.(com|ru)$/, 'VK'], [/(^|\.)ok\.ru$/, 'OK'], [/(^|\.)rutube\.ru$/, 'Rutube'],
+  [/(^|\.)newgrounds\.com$/, 'Newgrounds'], [/(^|\.)xiaohongshu\.com$/, 'Xiaohongshu'],
+];
+
+export function serviceName(url: URL) {
+  const host = url.hostname.toLowerCase().replace(/^www\./, '');
+  return services.find(([pattern]) => pattern.test(host))?.[1] ?? host;
+}
+
+/** Where a request came from, shown under card titles. */
+export type Origin = { service?: string; user: string };
+const requestedBy = (origin: Origin) => `requested by <@${origin.user}>`;
 
 const formatBytes = (bytes: number) => bytes >= 1024 ** 2
   ? `${(bytes / 1024 ** 2).toFixed(1)} MiB`
   : `${Math.ceil(bytes / 1024)} KiB`;
 
-export function attachmentProgress(received: number, total?: number, estimated = false) {
-  const hasTotal = total !== undefined && total > 0 && (estimated || total >= received);
-  const box = card('Downloading attachment', hasTotal
-    ? `**${formatBytes(received)}** / ${estimated ? '≈' : ''}**${formatBytes(total)}**`
-    : `**${formatBytes(received)}** downloaded`);
-  if (hasTotal) {
+export const processing = (title: string, description?: string) => message(card(title, description));
+
+export function problem(title: string, description: string) {
+  return message(card(title, description, colors.error));
+}
+
+export type Step = 'resolve' | 'download' | 'upload';
+export type Transfer = { received: number; total?: number; estimated: boolean };
+const steps: [Step, string, string, string][] = [
+  ['resolve', 'Find the media', 'Finding the media', 'Found the media'],
+  ['download', 'Download the file', 'Downloading', 'Downloaded'],
+  ['upload', 'Upload to Discord', 'Uploading to Discord', 'Uploaded'],
+];
+
+function progressBar(percent: number) {
+  const filled = Math.round(percent / 10);
+  return hasIcons()
+    ? icon('barOn').repeat(filled) + icon('barOff').repeat(10 - filled)
+    : `\`${'▰'.repeat(filled)}${'▱'.repeat(10 - filled)}\``;
+}
+
+export function progressView(origin: Origin, step: Step, transfer?: Transfer) {
+  const current = steps.findIndex(([key]) => key === step);
+  const lines = steps.map(([key, pending, active, done], index) => {
+    if (index < current) return `${icon('done')} ${done}`;
+    if (index > current) return `${icon('pending')} ${pending}`;
+    if (key !== 'download' || !transfer) return `${icon('active')} **${active}…**`;
+    const { received, total, estimated } = transfer;
+    if (!total || (!estimated && total < received)) {
+      return `${icon('active')} **${active}** · ${formatBytes(received)} so far`;
+    }
     const percent = Math.min(estimated ? 99 : 100, Math.floor(100 * received / total));
-    const filled = Math.floor(percent / 5);
-    box.addTextDisplayComponents(text(`\`${'█'.repeat(filled)}${'░'.repeat(20 - filled)}\` **${estimated ? '≈' : ''}${percent}%**`));
-  }
+    const approx = estimated ? '≈' : '';
+    return `${icon('active')} **${active}** · ${formatBytes(received)} of ${approx}${formatBytes(total)}\n`
+      + `${progressBar(percent)}  **${approx}${percent}%**`;
+  });
+  const box = card('Preparing download', subtext(origin.service, requestedBy(origin)))
+    .addSeparatorComponents(gap())
+    .addTextDisplayComponents(text(lines.join('\n')));
   return message(box);
 }
 
-export function problem(title: string, description: string) {
-  return message(card(title, description, colors.rose));
-}
-
-const attachmentNotes: Record<AttachmentFailure, string> = {
-  size: 'File exceeds the attachment limit.',
-  format: 'The source did not return a supported media type.',
-  timeout: 'The attachment transfer timed out.',
-  source: 'The bot could not fetch the attachment.',
-  upload: 'Discord could not accept the attachment.',
+const fallbackNotes: Record<AttachmentFailure, string> = {
+  size: 'Too large to attach here.',
+  format: 'This file type can’t be attached here.',
+  timeout: 'The transfer took too long to attach here.',
+  source: 'The bot couldn’t fetch the file to attach it.',
+  upload: 'Discord didn’t accept the attachment.',
 };
 
-export function downloadView(item: Media, options: {
+export function downloadView(item: Media, origin: Origin, options: {
   attachment?: AttachmentBuilder; size?: number; inline?: boolean; reason?: AttachmentFailure; limit?: number;
+  lower?: { id: string; quality: string };
 } = {}) {
-  const { attachment, size, inline, reason, limit } = options;
+  const { attachment, size, inline, reason, limit, lower } = options;
   const extension = item.filename.match(/\.([a-z0-9]{1,8})$/i)?.[1].toUpperCase();
-  const note = reason === 'size' && limit !== undefined
-    ? `File exceeds the ${formatBytes(limit)} attachment limit. Try a lower video quality.`
-    : reason && attachmentNotes[reason];
-  const details = [size === undefined ? undefined : formatBytes(size), extension, note]
-    .filter(Boolean).join(' · ');
-  const box = card(attachment ? 'Download ready' : 'Download link', [
-    `**${escapeMarkdown(item.filename)}**`, details,
-  ].filter(Boolean).join('\n'));
+  const heading = text(`### ${escapeMarkdown(item.filename)}\n${subtext(
+    origin.service, size !== undefined && formatBytes(size), extension, requestedBy(origin),
+  )}`);
+  const box = new ContainerBuilder().setAccentColor(attachment ? colors.ready : colors.partial);
+  if (item.thumbnail && !attachment) {
+    box.addSectionComponents(new SectionBuilder().addTextDisplayComponents(heading)
+      .setThumbnailAccessory(new ThumbnailBuilder().setURL(item.thumbnail).setDescription(item.filename)));
+  } else {
+    box.addTextDisplayComponents(heading);
+  }
   if (attachment) {
     const url = `attachment://${attachment.name}`;
-    box.addSeparatorComponents(divider());
     if (inline) {
       box.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(
         new MediaGalleryItemBuilder().setURL(url).setDescription(item.filename),
@@ -80,20 +140,28 @@ export function downloadView(item: Media, options: {
     } else {
       box.addFileComponents(new FileBuilder().setURL(url));
     }
+  } else if (reason) {
+    const limitNote = reason === 'size' && limit !== undefined ? ` The limit is ${formatBytes(limit)}.` : '';
+    const retryNote = reason === 'size' && lower ? ` Try ${lower.quality}p, or` : '';
+    box.addTextDisplayComponents(text(`${fallbackNotes[reason]}${limitNote}${retryNote} ${retryNote ? 'use' : 'Use'} the link below.\n`
+      + subtext('Download links expire after a while')));
   }
+  const buttons: ButtonBuilder[] = [];
   if (item.url.length <= 512) {
-    box.addActionRowComponents(new ActionRowBuilder<ButtonBuilder>().addComponents(
-      new ButtonBuilder().setStyle(ButtonStyle.Link).setURL(item.url).setLabel('Download file'),
-    ));
+    buttons.push(button('Download', 'download', ButtonStyle.Link).setURL(item.url));
   } else {
     box.addTextDisplayComponents(text(`[Download file](<${item.url.replaceAll('>', '%3E').replaceAll('<', '%3C')}>)`));
   }
+  if (reason === 'size' && lower) {
+    buttons.push(button(`Try ${lower.quality}p`, 'retry').setCustomId(`retry:${lower.id}:${lower.quality}`));
+  }
+  if (buttons.length) box.addActionRowComponents(row(...buttons));
   return { ...message(box), files: attachment ? [attachment] : [], attachments: [] };
 }
 
 export const pickerPageSize = 4;
 
-export function pickerView(id: string, items: Media[], page: number) {
+export function pickerView(id: string, items: Media[], page: number, origin: Origin) {
   const start = page * pickerPageSize;
   const pages = Math.ceil(items.length / pickerPageSize);
   const pageItems = items.slice(start, start + pickerPageSize).map((item, index) => ({
@@ -102,9 +170,11 @@ export function pickerView(id: string, items: Media[], page: number) {
     label: `${start + index + 1}. ${item.label ?? item.filename}`.slice(0, 100),
   }));
   const menu = new StringSelectMenuBuilder()
-    .setCustomId(`pick:${id}`).setPlaceholder('Select a file')
+    .setCustomId(`pick:${id}`).setPlaceholder('Select a file to download')
     .addOptions(pageItems.map(({ label, value }) => ({ label, value })));
-  const box = card('Choose a file', `${items.length} files${pages > 1 ? ` · Page ${page + 1} of ${pages}` : ''}`);
+  const box = card('Choose a file', subtext(
+    origin.service, `${items.length} files`, pages > 1 && `page ${page + 1} of ${pages}`, requestedBy(origin),
+  ));
   for (const { label, thumbnail } of pageItems) {
     const caption = text(`**${escapeMarkdown(label)}**`);
     if (thumbnail) {
@@ -114,11 +184,12 @@ export function pickerView(id: string, items: Media[], page: number) {
       box.addTextDisplayComponents(caption);
     }
   }
+  box.addSeparatorComponents(divider());
   box.addActionRowComponents(new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(menu));
   if (pages > 1) {
-    box.addActionRowComponents(new ActionRowBuilder<ButtonBuilder>().addComponents(
-      new ButtonBuilder().setCustomId(`page:${id}:${page - 1}`).setLabel('Previous').setStyle(ButtonStyle.Secondary).setDisabled(page === 0),
-      new ButtonBuilder().setCustomId(`page:${id}:${page + 1}`).setLabel('Next').setStyle(ButtonStyle.Secondary).setDisabled(page + 1 === pages),
+    box.addActionRowComponents(row(
+      button('Previous', 'previous').setCustomId(`page:${id}:${page - 1}`).setDisabled(page === 0),
+      button('Next', 'next').setCustomId(`page:${id}:${page + 1}`).setDisabled(page + 1 === pages),
     ));
   }
   return message(box);
@@ -132,11 +203,11 @@ export function statsView(
   const fmt = (value: number) => number.format(value);
   const success = requests - failures;
   const rate = requests ? `${(100 * success / requests).toFixed(1)}%` : '—';
-  const titles = { global: 'Bot activity', guild: 'Server activity', personal: 'Your download activity' };
-  const summary = requests
-    ? `**${fmt(requests)}** requests · **${rate}** successful`
-    : 'No downloads in this range.';
-  const box = card(`${titles[scope.kind]} · ${periods[period].label}`, summary);
+  const titles = { global: 'Bot activity', guild: 'Server activity', personal: 'Your downloads' };
+  const box = card(titles[scope.kind], subtext(periods[period].label));
+  box.addTextDisplayComponents(text(requests
+    ? `**${fmt(requests)}** requests · **${fmt(success)}** successful · **${fmt(failures)}** failed · **${rate}** success rate`
+    : 'No downloads in this range.'));
   const files = [];
   if (requests && includeChart) {
     files.push(new AttachmentBuilder(statsChart(totals), { name: 'download-stats.png' }));
@@ -144,51 +215,89 @@ export function statsView(
       new MediaGalleryItemBuilder().setURL('attachment://download-stats.png')
         .setDescription(`Download requests by date. ${fmt(success)} successful and ${fmt(failures)} failed. ${periods[period].label}.`),
     ));
-  } else if (requests) {
-    box.addTextDisplayComponents(text(`**${fmt(success)}** successful · **${fmt(failures)}** failed`));
   }
   if (scope.kind === 'global' && errors.length) {
     box.addSeparatorComponents(divider()).addTextDisplayComponents(text(
-      '### Most frequent errors\n' + errors.map(({ error, count }) => `\`${error}\` · ${fmt(count)}`).join('\n'),
+      '**Most frequent errors**\n' + errors.map(({ error, count }) => `\`${error}\` · ${fmt(count)}`).join('\n'),
     ));
   }
   const controlId = scope.kind === 'personal' ? `stats:personal:${scope.id}` : `stats:${scope.kind}`;
   const labels = { '7d': '7 days', '30d': '30 days', all: 'All time' };
-  box.addActionRowComponents(new ActionRowBuilder<ButtonBuilder>().addComponents(
-    Object.entries(labels).map(([value, label]) => new ButtonBuilder()
-      .setCustomId(`${controlId}:${value}`).setLabel(label)
-      .setStyle(value === period ? ButtonStyle.Primary : ButtonStyle.Secondary)),
-  ));
+  box.addActionRowComponents(row(...Object.entries(labels).map(([value, label]) => new ButtonBuilder()
+    .setCustomId(`${controlId}:${value}`).setLabel(label)
+    .setStyle(value === period ? ButtonStyle.Primary : ButtonStyle.Secondary))));
   return { ...message(box), files, attachments: [] };
 }
 
+function duration(seconds: number) {
+  const days = Math.floor(seconds / 86_400);
+  const hours = Math.floor(seconds / 3600) % 24;
+  const minutes = Math.floor(seconds / 60) % 60;
+  return days ? `${days}d ${hours}h` : `${hours}h ${minutes}m`;
+}
+
+const field = (label: string, value: string) => `-# ${label}\n${value}`;
+
 export function statusView(status: CobaltStatus | null, uptimeSeconds: number, expanded = false) {
-  const hours = Math.floor(uptimeSeconds / 3600);
-  const minutes = Math.floor(uptimeSeconds / 60) % 60;
-  const details = [`**Bot uptime** · ${hours}h ${minutes}m`];
-  if (status?.version) details.push(`**Cobalt version** · ${escapeMarkdown(status.version)}`);
-  const box = card(status ? `Cobalt online · ${status.latency} ms` : 'Cobalt unavailable',
-    details.join('\n'), status ? colors.cobalt : colors.rose);
+  const box = card('Cobalt status', status
+    ? `${icon('online')} **Online** · ${status.latency} ms`
+    : `${icon('offline')} **Unreachable** · the instance did not respond`, status ? colors.ready : colors.error);
+  const fields = [field('Bot uptime', `**${duration(uptimeSeconds)}**`)];
+  if (status?.version) fields.push(field('Cobalt version', `**${escapeMarkdown(status.version)}**`));
   if (status && expanded) {
-    const extra = [
-      status.started && `**Cobalt started** · <t:${Math.floor(status.started / 1000)}:R>`,
-      status.branch && `**Branch** · ${escapeMarkdown(status.branch)}`,
-      status.commit && `**Commit** · \`${status.commit}\``,
-      status.services.length && `**Supported services**\n${status.services.map(service => escapeMarkdown(service)).join(', ')}`,
-    ].filter(Boolean);
-    box.addSeparatorComponents(divider()).addTextDisplayComponents(text(extra.join('\n') || 'No instance details available.'));
+    if (status.started) fields.push(field('Cobalt started', `<t:${Math.floor(status.started / 1000)}:R>`));
+    if (status.branch) fields.push(field('Branch', `**${escapeMarkdown(status.branch)}**`));
+    if (status.commit) fields.push(field('Commit', `\`${status.commit}\``));
+  }
+  box.addSeparatorComponents(divider()).addTextDisplayComponents(text(fields.join('\n')));
+  if (status && expanded && status.services.length) {
+    box.addSeparatorComponents(divider()).addTextDisplayComponents(text(
+      field(`Supported services (${status.services.length})`, status.services.map(service => escapeMarkdown(service)).join(', ')),
+    ));
   }
   if (status) {
-    box.addActionRowComponents(new ActionRowBuilder<ButtonBuilder>().addComponents(
-      new ButtonBuilder().setCustomId(expanded ? 'status:summary' : 'status:details')
-        .setLabel(expanded ? 'Hide details' : 'Details').setStyle(ButtonStyle.Secondary),
-    ));
+    box.addActionRowComponents(row(expanded
+      ? button('Hide details', 'back').setCustomId('status:summary')
+      : button('Details', 'details').setCustomId('status:details')));
   }
   return message(box);
 }
 
-export function helpView() {
-  return message(card('Cobalt downloads', 'Use `/download` with a media link. Add a mode for audio or muted video, or choose a video quality.')
+const commandHelp = [
+  ['/download', '`url` `mode` `quality`', 'Get a file from a link. Mode picks audio only or muted video, quality picks the resolution.'],
+  ['/stats', '', 'Download activity for this server, or your own in DMs.'],
+  ['/help', '', 'Show this card.'],
+];
+
+const repository = 'https://github.com/CloudWaddie/cobalt-discord';
+
+function helpFooter(applicationId: string, sites: boolean) {
+  return row(
+    sites
+      ? button('Back', 'back').setCustomId('help:main')
+      : button('Supported sites', 'sites').setCustomId('help:sites'),
+    button('Add to Discord', 'invite', ButtonStyle.Link).setURL(`https://discord.com/oauth2/authorize?client_id=${applicationId}`),
+    button('Source', 'source', ButtonStyle.Link).setURL(repository),
+  );
+}
+
+export function helpView(applicationId: string) {
+  const box = card('Cobalt downloads', 'Save videos, audio and images from a link, right in Discord.')
     .addSeparatorComponents(divider())
-    .addTextDisplayComponents(text('**Example**\n`/download url:<media link> mode:Audio only`\n\n**/stats** shows server activity in a server or your own activity in DMs.')));
+    .addTextDisplayComponents(text(commandHelp
+      .map(([name, options, about]) => `**${name}** ${options}`.trimEnd() + `\n-# ${about}`).join('\n')))
+    .addSeparatorComponents(divider())
+    .addTextDisplayComponents(text(subtext('Example: `/download url:<media link> mode:Audio only`')))
+    .addActionRowComponents(helpFooter(applicationId, false));
+  return message(box);
+}
+
+export function sitesView(applicationId: string, status: CobaltStatus | null) {
+  const list = status?.services.length
+    ? status.services.map(service => escapeMarkdown(service)).join(', ')
+    : 'The Cobalt instance did not report its supported sites. Try again later.';
+  const box = card('Supported sites', status?.services.length ? subtext(`${status.services.length} services`) : undefined)
+    .addTextDisplayComponents(text(list))
+    .addActionRowComponents(helpFooter(applicationId, true));
+  return message(box);
 }

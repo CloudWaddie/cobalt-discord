@@ -17,7 +17,7 @@ A Discord bot that turns supported media links into public download cards using 
 | `DISCORD_GUILD_ID` | Optional server ID for server-only registration. Leave empty for global registration and User Install support. |
 | `MAX_ATTACHMENT_MIB` | Optional per-file upload cap, from 1 to 100 MiB. Defaults to 25 MiB. Discord may impose a lower limit. |
 
-Use a Cobalt instance you operate or have permission to use. Cobalt tunnel links need to be reachable by Discord users. When media is too large or the bot cannot fetch or upload it, the card still includes the download link. Cobalt links may expire. Longer attachment transfers update the reply with a progress bar when the server reports a file size or an estimate, or show the amount downloaded when the size is unknown. The bot allows up to 45 seconds to fetch an attachment.
+Use a Cobalt instance you operate or have permission to use. Cobalt tunnel links need to be reachable by Discord users. When media is too large or the bot cannot fetch or upload it, the card still includes the download link. Cobalt links may expire. While it works, the reply shows a checklist of steps (find, download, upload) with a progress bar when the server reports a file size or an estimate, or the amount downloaded when the size is unknown. When a video is too large to attach, the card offers a button to retry at a lower quality. The bot allows up to 45 seconds to fetch an attachment.
 
 All commands are available in server channels and DMs with User Install and global command registration.
 
@@ -31,11 +31,15 @@ Startup replaces the slash command list for this bot in the chosen scope. If you
 | `/stats` | View a PNG activity graph, request totals, and success rate. Buttons switch between 7 days, 30 days, and all time. In a server it shows server activity. In DMs it shows your own activity. |
 | `/admin stats` | View bot-wide totals and the five most frequent error codes. |
 | `/admin status` | Check uptime, API latency, and Cobalt version. The Details button shows the build and supported services. |
-| `/help` | View usage and an example. |
+| `/help` | View usage and an example. The Supported sites button lists the services the Cobalt instance reports. |
 
 The bot requests public replies, including operator command output. In servers where the bot is only installed to a user account, Discord limits replies to the invoking user if **Use External Apps** is disabled. Install the bot to the server for public replies there. The bot uses the Gateway, so leave the Interactions Endpoint URL blank. Only `ADMIN_USER_ID` can run operator commands or change the date range on a cross-server stats card.
 
-Stats count one result per processed `/download` command. A posted picker or download link counts as successful. Picker selections and file uploads do not add extra attempts. SQLite stores the interaction ID, Discord user ID, server ID when applicable, timestamp, and outcome. Requests logged before personal stats were added still count toward server and bot-wide totals. The Compose volume preserves stats across restarts.
+Stats count one result per processed `/download` command. A posted picker or download link counts as successful. Picker selections and file uploads do not add extra attempts. Each lower-quality retry counts as a new attempt. SQLite stores the interaction ID, Discord user ID, server ID when applicable, timestamp, and outcome. Requests logged before personal stats were added still count toward server and bot-wide totals. The Compose volume preserves stats across restarts.
+
+## Appearance
+
+On startup the bot uploads its icons as application emojis named `cd_*` and removes outdated `cd_*` emojis. If the upload fails, cards fall back to text symbols. The bot also sets its custom status, and fills in an app description, avatar and banner only where none is set, so your own profile choices are kept.
 
 ## Develop locally
 

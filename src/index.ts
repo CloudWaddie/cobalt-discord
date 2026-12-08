@@ -1,12 +1,16 @@
 import {
-  AttachmentBuilder, Client, DefaultRestOptions, GatewayIntentBits, type ChatInputCommandInteraction,
-  type ButtonInteraction, type StringSelectMenuInteraction,
+  ActivityType, AttachmentBuilder, Client, DefaultRestOptions, GatewayIntentBits, type ChatInputCommandInteraction,
+  type ButtonInteraction, type MessageComponentInteraction, type StringSelectMenuInteraction,
 } from 'discord.js';
 import { closeAttachments, fetchAttachment } from './attachment.js';
 import { createCobalt, DownloadError, httpUrl, type Media } from './cobalt.js';
 import { commands } from './commands.js';
+import { avatar, banner, syncIcons } from './icons.js';
 import { openStats, periods, type Period, type StatsScope } from './stats.js';
-import { attachmentProgress, downloadView, helpView, pickerPageSize, pickerView, problem, processing, statsView, statusView } from './views.js';
+import {
+  downloadView, helpView, pickerPageSize, pickerView, privately, problem, processing, progressView, serviceName,
+  sitesView, statsView, statusView, type Origin,
+} from './views.js';
 
 const token = process.env.DISCORD_TOKEN?.trim();
 const admin = process.env.ADMIN_USER_ID?.trim();
@@ -25,6 +29,7 @@ const stats = openStats();
 const requestMultipart = fetch as unknown as typeof DefaultRestOptions.makeRequest;
 const client = new Client({
   intents: [GatewayIntentBits.Guilds],
+  presence: { activities: [{ type: ActivityType.Custom, name: 'Custom Status', state: 'Send /download with a media link' }] },
   rest: {
     // Send multipart bodies with the same Node implementation that creates the FormData.
     makeRequest: (url, init) => init.body instanceof FormData
@@ -32,11 +37,15 @@ const client = new Client({
       : DefaultRestOptions.makeRequest(url, init),
   },
 });
-const pickers = new Map<string, { items: Media[]; expires: number }>();
+const pickers = new Map<string, { items: Media[]; service: string; expires: number }>();
+type Request = { url: string; mode: string; service: string; expires: number };
+const requests = new Map<string, Request>();
 const pickerLifetime = 10 * 60_000;
 const cleanup = setInterval(() => {
-  for (const [id, picker] of pickers) {
-    if (picker.expires <= Date.now()) pickers.delete(id);
+  for (const store of [pickers, requests]) {
+    for (const [id, entry] of store) {
+      if (entry.expires <= Date.now()) store.delete(id);
+    }
   }
 }, 60_000);
 cleanup.unref();
@@ -46,21 +55,30 @@ const mimeExtensions: Record<string, string> = {
   'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif',
   'audio/mpeg': 'mp3', 'audio/mp4': 'm4a', 'audio/ogg': 'ogg', 'audio/wav': 'wav', 'audio/webm': 'webm',
 };
-const busy = () => problem('Bot is busy', 'Try again in a moment.');
-const forbidden = () => problem('Admin access required', 'Only the configured bot administrator can use this control.');
+const busy = () => privately(problem('Bot is busy', 'Try again in a moment.'));
+const forbidden = () => privately(problem('Admin access required', 'Only the configured bot administrator can use this control.'));
+const qualities = ['720', '480', '360', '240', '144'];
+// Cobalt picks 1080p when no quality is requested.
+const lowerQuality = (quality?: string) => {
+  const current = quality === 'max' ? Infinity : Number(quality ?? '1080');
+  return qualities.find(value => Number(value) < current);
+};
 let active = 0;
 const activeLimit = 3;
 
-async function showDownload(interaction: ChatInputCommandInteraction | StringSelectMenuInteraction, item: Media) {
+async function showDownload(
+  interaction: ChatInputCommandInteraction | MessageComponentInteraction, item: Media, origin: Origin,
+  lower?: { id: string; quality: string },
+) {
   const limit = Math.min(interaction.attachmentSizeLimit || 10 * 1024 ** 2, maxMiB * 1024 ** 2);
-  await interaction.editReply(processing('Downloading attachment', 'Checking the file size…')).catch(() => {});
+  await interaction.editReply(progressView(origin, 'download')).catch(() => {});
   let nextUpdate = performance.now() + 1_000;
   let pendingUpdate: Promise<void> | undefined;
   const file = await fetchAttachment(item.url, limit, (received, total, estimated) => {
     const now = performance.now();
     if (pendingUpdate || now < nextUpdate) return;
     nextUpdate = now + 2_000;
-    pendingUpdate = interaction.editReply(attachmentProgress(received, total, estimated))
+    pendingUpdate = interaction.editReply(progressView(origin, 'download', { received, total, estimated }))
       .then(() => {}, () => {})
       .finally(() => { pendingUpdate = undefined; });
   });
@@ -69,7 +87,7 @@ async function showDownload(interaction: ChatInputCommandInteraction | StringSel
     if (file.reason === 'source' || file.reason === 'timeout' || file.reason === 'format') {
       console.warn(`Attachment transfer failed: ${file.diagnostic ?? file.reason}.`);
     }
-    return interaction.editReply(downloadView(item, { reason: file.reason, limit }));
+    return interaction.editReply(downloadView(item, origin, { reason: file.reason, limit, lower }));
   }
 
   const extension = file.type && mimeExtensions[file.type];
@@ -83,19 +101,42 @@ async function showDownload(interaction: ChatInputCommandInteraction | StringSel
     || ['video/mp4', 'video/webm', 'application/octet-stream'].includes(file.type));
   const result = { ...item, filename };
   const options = { attachment, size: file.buffer.length };
-  await interaction.editReply(processing('Uploading to Discord', 'Sending the attachment…')).catch(() => {});
+  await interaction.editReply(progressView(origin, 'upload')).catch(() => {});
   for (const preview of inline ? [true, false] : [false]) {
     try {
-      return await interaction.editReply(downloadView(result, { ...options, inline: preview }));
+      return await interaction.editReply(downloadView(result, origin, { ...options, inline: preview }));
     } catch (error) {
       console.warn(`Discord ${preview ? 'video preview' : 'attachment'} upload failed${discordErrorCode(error)}.`);
     }
   }
-  return interaction.editReply(downloadView(result, { size: file.buffer.length, reason: 'upload' }));
+  return interaction.editReply(downloadView(result, origin, { size: file.buffer.length, reason: 'upload' }));
+}
+
+async function resolve(
+  interaction: ChatInputCommandInteraction | ButtonInteraction, key: string, request: Request, quality?: string,
+) {
+  const origin = { service: request.service, user: interaction.user.id };
+  const guildId = interaction.guildId;
+  try {
+    const result = await cobalt.download(request.url, request.mode, quality);
+    if (result.type === 'file') {
+      const next = request.mode === 'audio' ? undefined : lowerQuality(quality);
+      await showDownload(interaction, result.item, origin, next ? { id: key, quality: next } : undefined);
+    } else {
+      if (pickers.size >= 500) pickers.delete(pickers.keys().next().value!);
+      pickers.set(interaction.id, { items: result.items, service: request.service, expires: Date.now() + pickerLifetime });
+      await interaction.editReply(pickerView(interaction.id, result.items, 0, origin));
+    }
+  } catch (error) {
+    stats.record(interaction.id, guildId, interaction.user.id, error instanceof DownloadError ? error.code : 'bot.delivery');
+    if (!(error instanceof DownloadError)) throw error;
+    await interaction.editReply(problem(error.title, error.message));
+    return;
+  }
+  stats.record(interaction.id, guildId, interaction.user.id, null);
 }
 
 async function download(interaction: ChatInputCommandInteraction) {
-  const guildId = interaction.guildId;
   if (active >= activeLimit) {
     await interaction.reply(busy());
     return;
@@ -105,28 +146,31 @@ async function download(interaction: ChatInputCommandInteraction) {
     const url = httpUrl(interaction.options.getString('url', true));
     if (!url) {
       await interaction.reply(problem('Invalid link', 'Enter a full http or https media link.'));
-      stats.record(interaction.id, guildId, interaction.user.id, 'bot.invalid_url');
+      stats.record(interaction.id, interaction.guildId, interaction.user.id, 'bot.invalid_url');
       return;
     }
-    await interaction.reply(processing());
     const mode = interaction.options.getString('mode') ?? 'auto';
     const quality = mode === 'audio' ? undefined : interaction.options.getString('quality') ?? undefined;
-    try {
-      const result = await cobalt.download(url.href, mode, quality);
-      if (result.type === 'file') {
-        await showDownload(interaction, result.item);
-      } else {
-        if (pickers.size >= 500) pickers.delete(pickers.keys().next().value!);
-        pickers.set(interaction.id, { items: result.items, expires: Date.now() + pickerLifetime });
-        await interaction.editReply(pickerView(interaction.id, result.items, 0));
-      }
-    } catch (error) {
-      stats.record(interaction.id, guildId, interaction.user.id, error instanceof DownloadError ? error.code : 'bot.delivery');
-      if (!(error instanceof DownloadError)) throw error;
-      await interaction.editReply(problem(error.title, error.message));
-      return;
-    }
-    stats.record(interaction.id, guildId, interaction.user.id, null);
+    const request = { url: url.href, mode, service: serviceName(url), expires: Date.now() + pickerLifetime };
+    if (requests.size >= 500) requests.delete(requests.keys().next().value!);
+    requests.set(interaction.id, request);
+    await interaction.reply(progressView({ service: request.service, user: interaction.user.id }, 'resolve'));
+    await resolve(interaction, interaction.id, request, quality);
+  } finally {
+    active--;
+  }
+}
+
+async function retry(interaction: ButtonInteraction, key: string, quality: string) {
+  const request = requests.get(key);
+  if (!request || request.expires <= Date.now() || !qualities.includes(quality)) {
+    return interaction.reply(privately(problem('Link expired', 'Run `/download` again to choose another quality.')));
+  }
+  if (active >= activeLimit) return interaction.reply(busy());
+  active++;
+  try {
+    await interaction.update(progressView({ service: request.service, user: interaction.user.id }, 'resolve'));
+    await resolve(interaction, key, request, quality);
   } finally {
     active--;
   }
@@ -158,7 +202,7 @@ async function handleCommand(interaction: ChatInputCommandInteraction) {
     case 'download':
       return download(interaction);
     case 'help':
-      return interaction.reply(helpView());
+      return interaction.reply(helpView(interaction.applicationId));
     case 'stats': {
       const scope: StatsScope = guildId ? { kind: 'guild', id: guildId } : { kind: 'personal', id: interaction.user.id };
       return showStats(interaction, '7d', scope);
@@ -181,6 +225,12 @@ async function handleComponent(interaction: ButtonInteraction | StringSelectMenu
     await interaction.deferUpdate();
     return interaction.editReply(statusView(await cobalt.status(), process.uptime(), id === 'details'));
   }
+  if (action === 'help' && interaction.isButton()) {
+    if (id === 'main') return interaction.update(helpView(interaction.applicationId));
+    await interaction.deferUpdate();
+    return interaction.editReply(sitesView(interaction.applicationId, await cobalt.status()));
+  }
+  if (action === 'retry' && interaction.isButton()) return retry(interaction, id, position);
   if (action === 'stats') {
     let scope: StatsScope;
     if (id === 'global') {
@@ -190,7 +240,7 @@ async function handleComponent(interaction: ButtonInteraction | StringSelectMenu
       scope = { kind: 'guild', id: interaction.guildId };
     } else if (id === 'personal') {
       if (position !== interaction.user.id) {
-        return interaction.reply(problem('Personal statistics', 'Use `/stats` to view your own download activity.'));
+        return interaction.reply(privately(problem('Personal statistics', 'Use `/stats` to view your own download activity.')));
       }
       scope = { kind: 'personal', id: interaction.user.id };
     } else {
@@ -210,16 +260,17 @@ async function handleComponent(interaction: ButtonInteraction | StringSelectMenu
     if (!Number.isInteger(page) || page < 0 || page >= Math.ceil(picker.items.length / pickerPageSize)) {
       return interaction.deferUpdate();
     }
-    return interaction.update(pickerView(id, picker.items, page));
+    return interaction.update(pickerView(id, picker.items, page, { service: picker.service, user: interaction.user.id }));
   }
   if (!interaction.isStringSelectMenu()) return;
   const item = picker.items[Number(interaction.values[0])];
-  if (!item) return interaction.reply(problem('File unavailable', 'Select another item.'));
+  if (!item) return interaction.reply(privately(problem('File unavailable', 'Select another item.')));
   if (active >= activeLimit) return interaction.reply(busy());
   active++;
   try {
-    await interaction.reply(processing('Preparing attachment', 'Getting the selected file.'));
-    await showDownload(interaction, item);
+    const origin = { service: picker.service, user: interaction.user.id };
+    await interaction.reply(progressView(origin, 'download'));
+    await showDownload(interaction, item, origin);
   } finally {
     active--;
   }
@@ -248,11 +299,24 @@ client.once('clientReady', async ready => {
       await ready.application.commands.set(payload);
     }
     console.log(`Ready as ${ready.user.tag}. Registered ${payload.length} commands.`);
+    syncIcons(ready.application).catch(error =>
+      console.warn(`Icon emojis could not be uploaded${discordErrorCode(error)}. Using text symbols.`));
+    setUpProfile(ready).catch(error => console.warn(`Bot profile could not be updated${discordErrorCode(error)}.`));
   } catch {
     console.error('Slash command registration failed. Check that User Install and Guild Install are enabled, or check DISCORD_GUILD_ID for guild-only mode.');
     process.exit(1);
   }
 });
+
+const description = 'Save videos, audio and images from a link with /download. Powered by Cobalt.';
+
+// Fill in profile details only where the operator has not set their own.
+async function setUpProfile(ready: Client<true>) {
+  const [application, user] = await Promise.all([ready.application.fetch(), ready.user.fetch(true)]);
+  if (!application.description) await application.edit({ description });
+  if (!user.avatar) await ready.user.setAvatar(avatar());
+  if (!user.banner) await ready.user.setBanner(banner());
+}
 
 client.on('error', () => console.error('Discord gateway connection error.'));
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
