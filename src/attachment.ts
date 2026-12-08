@@ -23,7 +23,7 @@ const dispatcher = new Agent({
   },
 });
 
-export type AttachmentFailure = 'size' | 'format' | 'timeout' | 'source' | 'upload';
+export type AttachmentFailure = 'size' | 'format' | 'timeout' | 'source' | 'upload' | 'empty';
 
 export async function fetchAttachment(
   link: string,
@@ -99,7 +99,7 @@ export async function fetchAttachment(
         reader.releaseLock();
       }
       if (size) return { buffer: Buffer.concat(chunks, size), type, filename };
-      return { reason: 'source' } as const;
+      return { reason: 'empty' } as const;
     }
   } catch (error) {
     if (signal.aborted) return { reason: 'timeout' } as const;

@@ -113,6 +113,7 @@ const fallbackNotes: Record<AttachmentFailure, string> = {
   timeout: 'The transfer took too long to attach here.',
   source: 'The bot couldn’t fetch the file to attach it.',
   upload: 'Discord didn’t accept the attachment.',
+  empty: 'Cobalt sent an empty file.',
 };
 
 export function downloadView(item: Media, origin: Origin, options: {

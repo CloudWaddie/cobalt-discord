@@ -68,21 +68,33 @@ const activeLimit = 3;
 
 async function showDownload(
   interaction: ChatInputCommandInteraction | MessageComponentInteraction, item: Media, origin: Origin,
-  lower?: { id: string; quality: string },
+  lower?: { id: string; quality: string }, refresh?: () => Promise<Media | undefined>,
 ) {
   const limit = Math.min(interaction.attachmentSizeLimit || 10 * 1024 ** 2, maxMiB * 1024 ** 2);
   await interaction.editReply(progressView(origin, 'download')).catch(() => {});
   let nextUpdate = performance.now() + 1_000;
   let pendingUpdate: Promise<void> | undefined;
-  const file = await fetchAttachment(item.url, limit, (received, total, estimated) => {
+  const onProgress = (received: number, total: number | undefined, estimated: boolean) => {
     const now = performance.now();
     if (pendingUpdate || now < nextUpdate) return;
     nextUpdate = now + 2_000;
     pendingUpdate = interaction.editReply(progressView(origin, 'download', { received, total, estimated }))
       .then(() => {}, () => {})
       .finally(() => { pendingUpdate = undefined; });
-  });
+  };
+  let file = await fetchAttachment(item.url, limit, onProgress);
+  // Cobalt answers with an empty 200 when its server-side fetch or merge fails; a fresh link often works.
+  for (let attempt = 1; 'reason' in file && file.reason === 'empty' && refresh && attempt < 3; attempt++) {
+    const fresh = await refresh().catch(() => undefined);
+    if (!fresh) break;
+    item = fresh;
+    file = await fetchAttachment(item.url, limit, onProgress);
+  }
   await pendingUpdate;
+  if ('reason' in file && file.reason === 'empty') {
+    console.warn('Attachment transfer failed: Cobalt sent an empty file.');
+    throw new DownloadError('cobalt.empty', 'Cobalt sent an empty file. Try again later, or choose another quality or mode.', 'Download came back empty');
+  }
   if ('reason' in file) {
     if (file.reason === 'source' || file.reason === 'timeout' || file.reason === 'format') {
       console.warn(`Attachment transfer failed: ${file.diagnostic ?? file.reason}.`);
@@ -121,7 +133,11 @@ async function resolve(
     const result = await cobalt.download(request.url, request.mode, quality);
     if (result.type === 'file') {
       const next = request.mode === 'audio' ? undefined : lowerQuality(quality);
-      await showDownload(interaction, result.item, origin, next ? { id: key, quality: next } : undefined);
+      const refresh = async () => {
+        const again = await cobalt.download(request.url, request.mode, quality);
+        return again.type === 'file' ? again.item : undefined;
+      };
+      await showDownload(interaction, result.item, origin, next ? { id: key, quality: next } : undefined, refresh);
     } else {
       if (pickers.size >= 500) pickers.delete(pickers.keys().next().value!);
       pickers.set(interaction.id, { items: result.items, service: request.service, expires: Date.now() + pickerLifetime });
@@ -270,7 +286,12 @@ async function handleComponent(interaction: ButtonInteraction | StringSelectMenu
   try {
     const origin = { service: picker.service, user: interaction.user.id };
     await interaction.reply(progressView(origin, 'download'));
-    await showDownload(interaction, item, origin);
+    try {
+      await showDownload(interaction, item, origin);
+    } catch (error) {
+      if (!(error instanceof DownloadError)) throw error;
+      await interaction.editReply(problem(error.title, error.message));
+    }
   } finally {
     active--;
   }
