@@ -58,7 +58,9 @@ export async function uploadToHost(host: Host, buffer: Buffer, filename: string,
     }
     return { url: page.href, media: await tmpfilesDirect(page) };
   } catch (error) {
-    console.warn(`${hosts[host].name} upload failed: ${error instanceof Error ? error.name : 'error'}.`);
+    const cause = error instanceof Error ? error.cause : undefined;
+    const code = typeof cause === 'object' && cause !== null && 'code' in cause ? String(cause.code) : undefined;
+    console.warn(`${hosts[host].name} upload failed: ${code ?? (error instanceof Error ? error.name : 'error')}.`);
   }
 }
 
