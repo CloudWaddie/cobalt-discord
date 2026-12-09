@@ -55,7 +55,7 @@ function run(args: string[]) {
   });
 }
 
-export async function processLocally(job: LocalJob, filename: string, limit: number, onProgress?: Progress) {
+export async function processLocally(job: LocalJob, filename: string, limit: number, onProgress?: Progress, timeout?: number) {
   const extension = filename.match(/\.([a-z0-9]{1,5})$/i)?.[1].toLowerCase();
   if (!extension) return { reason: 'process' } as const;
   const dir = await mkdtemp(join(tmpdir(), 'cobalt-'));
@@ -65,7 +65,7 @@ export async function processLocally(job: LocalJob, filename: string, limit: num
     for (const [index, tunnel] of job.tunnels.entries()) {
       const offset = received;
       const file = await fetchAttachment(tunnel, limit - offset, (bytes, total, estimated) =>
-        onProgress?.(offset + bytes, total === undefined ? undefined : offset + total, estimated), true);
+        onProgress?.(offset + bytes, total === undefined ? undefined : offset + total, estimated), true, timeout);
       if ('reason' in file) return file;
       received += file.buffer.length;
       const input = join(dir, `input${index}`);

@@ -8,7 +8,13 @@ export const commands = [
     ))
     .addStringOption(option => option.setName('quality').setDescription('Preferred video quality').addChoices(
       { name: 'Best available', value: 'max' },
+      { name: 'Discord attachment (largest that fits)', value: 'discord' },
       ...['4320', '2160', '1440', '1080', '720', '480', '360', '240', '144'].map(value => ({ name: `${value}p`, value })),
+    ))
+    .addStringOption(option => option.setName('upload').setDescription('Upload to a file host so larger files still embed').addChoices(
+      { name: 'Catbox (permanent)', value: 'catbox' },
+      { name: 'Litterbox (72 hours)', value: 'litterbox' },
+      { name: 'tmpfiles.org (60 minutes)', value: 'tmpfiles' },
     )),
   new SlashCommandBuilder().setName('stats').setDescription('View server or personal download statistics'),
   new SlashCommandBuilder().setName('admin').setDescription('Bot operator commands')

@@ -6,6 +6,7 @@ import {
 import type { AttachmentFailure } from './attachment.js';
 import { statsChart } from './chart.js';
 import type { CobaltStatus, Media } from './cobalt.js';
+import type { Hosted } from './hosts.js';
 import { buttonIcon, hasIcons, icon, type Icon } from './icons.js';
 import { periods, type Period, type StatsScope, type openStats } from './stats.js';
 
@@ -86,9 +87,11 @@ function progressBar(percent: number) {
     : `\`${'▰'.repeat(filled)}${'▱'.repeat(10 - filled)}\``;
 }
 
-export function progressView(origin: Origin, step: Step, transfer?: Transfer) {
+/** `target` names where the file is uploaded, `note` explains a retry. */
+export function progressView(origin: Origin, step: Step, transfer?: Transfer, context: { target?: string; note?: string } = {}) {
   const current = steps.findIndex(([key]) => key === step);
-  const lines = steps.map(([key, pending, active, done], index) => {
+  const named = steps.map(labels => labels.map(label => context.target ? label.replace('Discord', context.target) : label) as typeof labels);
+  const lines = named.map(([key, pending, active, done], index) => {
     if (index < current) return `${icon('done')} ${done}`;
     if (index > current) return `${icon('pending')} ${pending}`;
     if (key !== 'download' || !transfer) return `${icon('active')} **${active}…**`;
@@ -101,8 +104,9 @@ export function progressView(origin: Origin, step: Step, transfer?: Transfer) {
     return `${icon('active')} **${active}** · ${formatBytes(received)} of ${approx}${formatBytes(total)}\n`
       + `${progressBar(percent)}  **${approx}${percent}%**`;
   });
-  const box = card('Preparing download', subtext(origin.service, requestedBy(origin)))
-    .addSeparatorComponents(gap())
+  const box = card('Preparing download', subtext(origin.service, requestedBy(origin)));
+  if (context.note) box.addTextDisplayComponents(text(context.note));
+  box.addSeparatorComponents(gap())
     .addTextDisplayComponents(text(lines.join('\n')));
   return message(box);
 }
@@ -115,19 +119,23 @@ const fallbackNotes: Record<AttachmentFailure, string> = {
   upload: 'Discord didn’t accept the attachment.',
   empty: 'Cobalt sent an empty file.',
   process: 'The bot couldn’t convert the file.',
+  host: 'The file host didn’t accept the upload.',
 };
+
+const embeddable = /\.(mp4|webm|mov|gif|png|jpe?g|webp)$/i;
 
 export function downloadView(item: Media, origin: Origin, options: {
   attachment?: AttachmentBuilder; size?: number; inline?: boolean; reason?: AttachmentFailure; limit?: number;
-  lower?: { id: string; quality: string };
+  lower?: { id: string; quality: string }; hosted?: Hosted & { host: string };
 } = {}) {
-  const { attachment, size, inline, reason, limit, lower } = options;
+  const { attachment, size, inline, reason, limit, lower, hosted } = options;
   const extension = item.filename.match(/\.([a-z0-9]{1,8})$/i)?.[1].toUpperCase();
   const heading = text(`### ${escapeMarkdown(item.filename)}\n${subtext(
-    origin.service, size !== undefined && formatBytes(size), extension, requestedBy(origin),
+    origin.service, size !== undefined && formatBytes(size), extension, hosted && `on ${hosted.host}`, requestedBy(origin),
   )}`);
-  const box = new ContainerBuilder().setAccentColor(attachment ? colors.ready : colors.partial);
-  if (item.thumbnail && !attachment) {
+  const embed = hosted?.media && embeddable.test(new URL(hosted.media).pathname) ? hosted.media : undefined;
+  const box = new ContainerBuilder().setAccentColor(attachment || hosted ? colors.ready : colors.partial);
+  if (item.thumbnail && !attachment && !embed) {
     box.addSectionComponents(new SectionBuilder().addTextDisplayComponents(heading)
       .setThumbnailAccessory(new ThumbnailBuilder().setURL(item.thumbnail).setDescription(item.filename)));
   } else {
@@ -142,6 +150,10 @@ export function downloadView(item: Media, origin: Origin, options: {
     } else {
       box.addFileComponents(new FileBuilder().setURL(url));
     }
+  } else if (embed) {
+    box.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(
+      new MediaGalleryItemBuilder().setURL(embed).setDescription(item.filename),
+    ));
   } else if (reason) {
     const limitNote = reason === 'size' && limit !== undefined ? ` The limit is ${formatBytes(limit)}.` : '';
     const retryNote = reason === 'size' && lower ? ` Try ${lower.quality}p, or` : '';
@@ -149,10 +161,11 @@ export function downloadView(item: Media, origin: Origin, options: {
       + subtext('Download links expire after a while')));
   }
   const buttons: ButtonBuilder[] = [];
-  if (item.url.length <= 512) {
-    buttons.push(button('Download', 'download', ButtonStyle.Link).setURL(item.url));
+  const link = hosted?.url ?? item.url;
+  if (link.length <= 512) {
+    buttons.push(button('Download', 'download', ButtonStyle.Link).setURL(link));
   } else {
-    box.addTextDisplayComponents(text(`[Download file](<${item.url.replaceAll('>', '%3E').replaceAll('<', '%3C')}>)`));
+    box.addTextDisplayComponents(text(`[Download file](<${link.replaceAll('>', '%3E').replaceAll('<', '%3C')}>)`));
   }
   if (reason === 'size' && lower) {
     buttons.push(button(`Try ${lower.quality}p`, 'retry').setCustomId(`retry:${lower.id}:${lower.quality}`));
@@ -266,7 +279,7 @@ export function statusView(status: CobaltStatus | null, uptimeSeconds: number, e
 }
 
 const commandHelp = [
-  ['/download', '`url` `mode` `quality`', 'Get a file from a link. Mode picks audio only or muted video, quality picks the resolution.'],
+  ['/download', '`url` `mode` `quality` `upload`', 'Get a file from a link. Mode picks audio only or muted video, quality picks the resolution or the largest that fits, upload sends it to a file host so larger files still embed.'],
   ['/stats', '', 'Download activity for this server, or your own in DMs.'],
   ['/help', '', 'Show this card.'],
 ];
