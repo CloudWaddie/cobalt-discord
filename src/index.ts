@@ -68,7 +68,7 @@ const lowerQuality = (quality?: string) => {
   const current = quality === 'max' ? Infinity : Number(quality ?? '1080');
   return qualities.find(value => Number(value) < current);
 };
-// Discord-fit mode steps down from the best quality until the file fits.
+// Fit mode steps down from the best quality until the file fits the active upload limit.
 const ladder = ['4320', '2160', '1440', '1080', '720', '480', '360', '240', '144'];
 function fitQuality(quality: string, filename: string) {
   // Cobalt filenames carry the resolution as `1920x1080` or `1080p`; skip qualities the source does not have.
@@ -200,7 +200,7 @@ async function fitDownload(interaction: ChatInputCommandInteraction | ButtonInte
       const again = await cobalt.download(request.url, request.mode, requested);
       return again.type === 'file' ? again.item : undefined;
     };
-    const note = retried ? `Too large for the upload limit, trying ${requested}p.` : undefined;
+    const note = retried ? `Too large for ${target.host ? hosts[target.host].name : 'Discord'}, trying ${requested}p.` : undefined;
     const fetched = await fetchMedia(interaction, result.item, origin, target, refresh, note);
     const next = 'reason' in fetched.file && fetched.file.reason === 'size'
       ? fitQuality(requested, fetched.item.filename) : undefined;
@@ -217,7 +217,7 @@ async function resolve(
   const guildId = interaction.guildId;
   const target = targetFor(interaction, request.host);
   try {
-    if (quality === 'discord') {
+    if (quality === 'fit' || quality === 'discord') {
       await fitDownload(interaction, request, origin, target);
     } else {
       const result = await cobalt.download(request.url, request.mode, quality);
