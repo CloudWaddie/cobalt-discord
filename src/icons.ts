@@ -11,6 +11,7 @@ const line = (color: string, width = 6) =>
 
 const glyphs = {
   download: `<path d="M32 9v30M19 27l13 13 13-13M13 53h38" ${line(blue)}/>`,
+  upload: `<path d="M32 39V9M19 21l13-13 13 13M13 53h38" ${line(blue)}/>`,
   retry: `<path d="M51 32a19 19 0 1 1-5.6-13.4" ${line(blue)}/><path d="M48 8v11H37" ${line(blue)}/>`,
   previous: `<path d="M38 15 21 32l17 17" ${line(grey)}/>`,
   next: `<path d="m26 15 17 17-17 17" ${line(grey)}/>`,

@@ -1,4 +1,5 @@
 import { lookup } from 'node:dns';
+import { open, rm } from 'node:fs/promises';
 import { Agent, fetch } from 'undici';
 import { parse as parseDisposition } from 'content-disposition';
 import ipaddr from 'ipaddr.js';
@@ -24,37 +25,61 @@ const dispatcher = new Agent({
 });
 
 export type AttachmentFailure = 'size' | 'format' | 'timeout' | 'source' | 'upload' | 'empty' | 'process' | 'host';
+export type TransferError = { reason: AttachmentFailure; diagnostic?: string; size?: number };
 export type Progress = (received: number, total: number | undefined, estimated: boolean) => void;
 
+type BufferResult = { buffer: Buffer; type?: string; filename?: string } | TransferError;
+type FileResult = { size: number; type?: string; filename?: string } | TransferError;
+
 // Cobalt tunnels sometimes fail on the first request, so retry them like the Cobalt web app does.
-export async function fetchAttachment(link: string, limit: number, onProgress?: Progress, anyType = false, timeout = 45_000) {
-  let result = await fetchOnce(link, limit, onProgress, anyType, timeout);
-  for (let attempt = 0; attempt < 3 && retryable(result); attempt++) {
-    result = await fetchOnce(link, limit, onProgress, anyType, timeout);
+export async function fetchAttachment(
+  link: string, limit: number, onProgress?: Progress, anyType = false, timeout = 45_000,
+): Promise<BufferResult> {
+  return withRetries(() => fetchOnce(link, limit, onProgress, anyType, timeout));
+}
+
+export async function fetchToFile(
+  link: string, dest: string, limit: number, onProgress?: Progress, anyType = false, timeout = 45_000,
+): Promise<FileResult> {
+  return withRetries(() => fetchOnce(link, limit, onProgress, anyType, timeout, dest));
+}
+
+async function withRetries<T extends BufferResult | FileResult>(attempt: () => Promise<T>): Promise<T> {
+  let result = await attempt();
+  for (let retries = 0; retries < 3 && retryable(result); retries++) {
+    result = await attempt();
   }
   return result;
 }
 
-function retryable(result: Awaited<ReturnType<typeof fetchOnce>>) {
+function retryable(result: BufferResult | FileResult) {
   if (!('reason' in result)) return false;
-  return result.reason === 'empty' || (result.reason === 'source' && 'diagnostic' in result && /^HTTP 5\d\d$/.test(result.diagnostic ?? ''));
+  return result.reason === 'empty' || (result.reason === 'source' && /^HTTP 5\d\d$/.test(result.diagnostic ?? ''));
 }
 
-async function fetchOnce(link: string, limit: number, onProgress: Progress | undefined, anyType: boolean, timeout: number) {
+async function fetchOnce(
+  link: string, limit: number, onProgress: Progress | undefined, anyType: boolean, timeout: number,
+): Promise<BufferResult>;
+async function fetchOnce(
+  link: string, limit: number, onProgress: Progress | undefined, anyType: boolean, timeout: number, dest: string,
+): Promise<FileResult>;
+async function fetchOnce(
+  link: string, limit: number, onProgress: Progress | undefined, anyType: boolean, timeout: number, dest?: string,
+): Promise<BufferResult | FileResult> {
   let next = link;
   const signal = AbortSignal.timeout(timeout);
   try {
     for (let redirects = 0; redirects <= 4; redirects++) {
       const url = httpUrl(next);
-      if (!url || (url.port && !['80', '443'].includes(url.port))) return { reason: 'source' } as const;
+      if (!url || (url.port && !['80', '443'].includes(url.port))) return { reason: 'source' };
       const host = url.hostname.replace(/^\[|\]$/g, '');
-      if (ipaddr.isValid(host) && !isPublic(host)) return { reason: 'source' } as const;
+      if (ipaddr.isValid(host) && !isPublic(host)) return { reason: 'source' };
 
       const response = await fetch(url, { dispatcher, redirect: 'manual', signal });
       if ([301, 302, 303, 307, 308].includes(response.status)) {
         await response.body?.cancel();
         const location = response.headers.get('location');
-        if (!location) return { reason: 'source' } as const;
+        if (!location) return { reason: 'source' };
         next = new URL(location, url).href;
         continue;
       }
@@ -80,20 +105,22 @@ async function fetchOnce(link: string, limit: number, onProgress: Progress | und
       const namedMedia = !type && filename && /\.(mp4|webm|mov|mkv|m4a|mp3|ogg|opus|wav|flac|aac|jpe?g|png|webp|gif|avif|heic)$/i.test(filename);
       if (!response.ok || !response.body) {
         await response.body?.cancel();
-        return { reason: 'source', diagnostic: `HTTP ${response.status}` } as const;
+        return { reason: 'source', diagnostic: `HTTP ${response.status}` };
       }
       if (total !== undefined && total > limit) {
         await response.body.cancel();
-        return { reason: 'size' } as const;
+        return { reason: 'size', size: total };
       }
       if (!anyType && !mediaType && type !== 'application/octet-stream' && !namedMedia) {
         await response.body.cancel();
-        return { reason: 'format' } as const;
+        return { reason: 'format' };
       }
 
       const chunks: Uint8Array[] = [];
       let size = 0;
       const reader = response.body.getReader();
+      const handle = dest ? await open(dest, 'w') : undefined;
+      let keepFile = false;
       try {
         while (true) {
           const { done, value } = await reader.read();
@@ -101,26 +128,31 @@ async function fetchOnce(link: string, limit: number, onProgress: Progress | und
           size += value.length;
           if (size > limit) {
             await reader.cancel();
-            return { reason: 'size' } as const;
+            const knownSize = total ?? (approximate && estimate >= size ? estimate : undefined);
+            return { reason: 'size', size: knownSize };
           }
-          chunks.push(value);
+          if (handle) await handle.write(value);
+          else chunks.push(value);
           onProgress?.(size, approximate ? estimate : total, approximate);
         }
+        keepFile = size > 0;
       } finally {
         reader.releaseLock();
+        await handle?.close();
+        if (dest && !keepFile) await rm(dest, { force: true }).catch(() => {});
       }
-      if (size) return { buffer: Buffer.concat(chunks, size), type, filename };
-      return { reason: 'empty' } as const;
+      if (!size) return { reason: 'empty' };
+      return dest ? { size, type, filename } : { buffer: Buffer.concat(chunks, size), type, filename };
     }
   } catch (error) {
-    if (signal.aborted) return { reason: 'timeout' } as const;
+    if (signal.aborted) return { reason: 'timeout' };
     const cause = error instanceof Error ? error.cause : undefined;
     const code = typeof cause === 'object' && cause !== null && 'code' in cause ? cause.code : undefined;
     if (typeof code === 'string' && /^[A-Z_0-9]+$/.test(code)) {
-      return { reason: 'source', diagnostic: code } as const;
+      return { reason: 'source', diagnostic: code };
     }
   }
-  return { reason: 'source' } as const;
+  return { reason: 'source' };
 }
 
 export const closeAttachments = () => dispatcher.destroy();

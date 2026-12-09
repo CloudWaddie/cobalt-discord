@@ -1,13 +1,15 @@
 import {
   ActivityType, AttachmentBuilder, Client, DefaultRestOptions, GatewayIntentBits, type ChatInputCommandInteraction,
-  type ButtonInteraction, type MessageComponentInteraction, type StringSelectMenuInteraction,
+  type ButtonInteraction, type MessageComponentInteraction, type MessageContextMenuCommandInteraction,
+  type StringSelectMenuInteraction,
 } from 'discord.js';
 import { closeAttachments, fetchAttachment } from './attachment.js';
 import { hosts, isHost, uploadToHost, type Host } from './hosts.js';
 import { processLocally } from './local.js';
-import { createCobalt, DownloadError, httpUrl, type Media } from './cobalt.js';
+import { createCobalt, DownloadError, extractUrl, httpUrl, type Media } from './cobalt.js';
 import { commands } from './commands.js';
 import { avatar, banner, syncIcons } from './icons.js';
+import { lowerQuality, nextFitQuality, qualities } from './quality.js';
 import { openStats, periods, type Period, type StatsScope } from './stats.js';
 import {
   downloadView, helpView, pickerPageSize, pickerView, privately, problem, processing, progressView, serviceName,
@@ -56,35 +58,23 @@ const cleanup = setInterval(() => {
 cleanup.unref();
 
 const mimeExtensions: Record<string, string> = {
-  'video/mp4': 'mp4', 'video/webm': 'webm', 'video/quicktime': 'mov',
-  'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif',
-  'audio/mpeg': 'mp3', 'audio/mp4': 'm4a', 'audio/ogg': 'ogg', 'audio/wav': 'wav', 'audio/webm': 'webm',
+  'video/mp4': 'mp4', 'video/webm': 'webm', 'video/quicktime': 'mov', 'video/x-matroska': 'mkv',
+  'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif', 'image/avif': 'avif',
+  'audio/mpeg': 'mp3', 'audio/mp4': 'm4a', 'audio/ogg': 'ogg', 'audio/opus': 'opus', 'audio/wav': 'wav',
+  'audio/flac': 'flac', 'audio/webm': 'webm',
 };
+const inlineMimeTypes = new Set([
+  'video/mp4', 'video/webm', 'image/gif', 'image/png', 'image/jpeg', 'image/webp', 'application/octet-stream',
+]);
 const busy = () => privately(problem('Bot is busy', 'Try again in a moment.'));
 const forbidden = () => privately(problem('Admin access required', 'Only the configured bot administrator can use this control.'));
-const qualities = ['720', '480', '360', '240', '144'];
-// Cobalt picks 1080p when no quality is requested.
-const lowerQuality = (quality?: string) => {
-  const current = quality === 'max' ? Infinity : Number(quality ?? '1080');
-  return qualities.find(value => Number(value) < current);
-};
-// Fit mode steps down from the best quality until the file fits the active upload limit.
-const ladder = ['4320', '2160', '1440', '1080', '720', '480', '360', '240', '144'];
-function fitQuality(quality: string, filename: string) {
-  // Cobalt filenames carry the resolution as `1920x1080` or `1080p`; skip qualities the source does not have.
-  const dimensions = [...filename.matchAll(/(?:^|[^a-z0-9])(\d{3,4})x(\d{3,4})(?![a-z0-9])/gi)].at(-1);
-  const label = [...filename.matchAll(/(?:^|[^a-z0-9])(\d{3,4})p(?![a-z0-9])/gi)].at(-1);
-  const height = dimensions ? Math.min(Number(dimensions[1]), Number(dimensions[2])) : label ? Number(label[1]) : undefined;
-  // Services without a resolution in the filename ignore the requested quality.
-  if (height === undefined) return;
-  const current = Math.min(quality === 'max' ? Infinity : Number(quality), height);
-  return ladder.find(value => Number(value) < current);
-}
 let active = 0;
 const activeLimit = 3;
 
+type DownloadInteraction = ChatInputCommandInteraction | MessageContextMenuCommandInteraction | MessageComponentInteraction;
+type ReplyableCommand = ChatInputCommandInteraction | MessageContextMenuCommandInteraction | ButtonInteraction;
 type Target = { limit: number; discord: number; timeout: number; host?: Host };
-function targetFor(interaction: ChatInputCommandInteraction | MessageComponentInteraction, host?: Host): Target {
+function targetFor(interaction: DownloadInteraction, host?: Host): Target {
   const discord = Math.min(interaction.attachmentSizeLimit || 10 * 1024 ** 2, maxMiB * 1024 ** 2);
   return host
     ? { limit: hosts[host].limit, discord, timeout: 180_000, host }
@@ -92,10 +82,10 @@ function targetFor(interaction: ChatInputCommandInteraction | MessageComponentIn
 }
 
 async function fetchMedia(
-  interaction: ChatInputCommandInteraction | MessageComponentInteraction, item: Media, origin: Origin, target: Target,
+  interaction: DownloadInteraction, item: Media, origin: Origin, target: Target,
   refresh?: () => Promise<Media | undefined>, note?: string,
 ) {
-  const context = { target: target.host && hosts[target.host].name, note };
+  const context = { target: target.host && hosts[target.host].name, note, local: Boolean(item.local) };
   await interaction.editReply(progressView(origin, 'download', undefined, context)).catch(() => {});
   let nextUpdate = performance.now() + 1_000;
   let pendingUpdate: Promise<void> | undefined;
@@ -107,8 +97,15 @@ async function fetchMedia(
       .then(() => {}, () => {})
       .finally(() => { pendingUpdate = undefined; });
   };
+  const onStage = () => {
+    const prev = pendingUpdate;
+    pendingUpdate = (prev ?? Promise.resolve())
+      .then(() => interaction.editReply(progressView(origin, 'process', undefined, context)))
+      .then(() => {}, () => {})
+      .finally(() => { pendingUpdate = undefined; });
+  };
   const transfer = (media: Media) => media.local
-    ? processLocally(media.local, media.filename, target.limit, onProgress, target.timeout)
+    ? processLocally(media.local, media.filename, target.limit, onProgress, target.timeout, onStage)
     : fetchAttachment(media.url, target.limit, onProgress, false, target.timeout);
   let file = await transfer(item);
   // YouTube streams on Cobalt fail intermittently; fresh tunnels from a new request often work.
@@ -128,14 +125,16 @@ async function fetchMedia(
 }
 
 async function deliver(
-  interaction: ChatInputCommandInteraction | MessageComponentInteraction, { item, file }: Awaited<ReturnType<typeof fetchMedia>>,
-  origin: Origin, target: Target, lower?: { id: string; quality: string },
+  interaction: DownloadInteraction, { item, file }: Awaited<ReturnType<typeof fetchMedia>>,
+  origin: Origin, target: Target, lower?: { id: string; quality: string }, hostUpload?: string,
 ) {
   if ('reason' in file) {
     if (file.reason !== 'size') {
       console.warn(`Attachment transfer failed: ${('diagnostic' in file && file.diagnostic) || file.reason}.`);
     }
-    return interaction.editReply(downloadView(item, origin, { reason: file.reason, limit: target.limit, lower }));
+    return interaction.editReply(downloadView(item, origin, {
+      reason: file.reason, limit: target.limit, lower, hostUpload: target.host ? undefined : hostUpload,
+    }));
   }
 
   const extension = file.type && mimeExtensions[file.type];
@@ -146,9 +145,10 @@ async function deliver(
   const uploadName = filename.replace(/[^a-z0-9._-]/gi, '_');
   const result = { ...item, filename };
   const size = file.buffer.length;
+  const local = Boolean(item.local);
   if (target.host) {
     const host = hosts[target.host].name;
-    await interaction.editReply(progressView(origin, 'upload', undefined, { target: host })).catch(() => {});
+    await interaction.editReply(progressView(origin, 'upload', undefined, { target: host, local })).catch(() => {});
     const hosted = await uploadToHost(target.host, file.buffer, uploadName, file.type);
     for (const media of hosted ? hosted.media ? [hosted.media, undefined] : [undefined] : []) {
       try {
@@ -161,37 +161,40 @@ async function deliver(
     if (size > target.discord) return interaction.editReply(downloadView(result, origin, { size, reason: 'host' }));
   }
   const attachment = new AttachmentBuilder(file.buffer, { name: uploadName });
-  const inline = /\.(mp4|webm)$/i.test(uploadName) && (!file.type
-    || ['video/mp4', 'video/webm', 'application/octet-stream'].includes(file.type));
+  const inline = /\.(mp4|webm|gif|png|jpe?g|webp)$/i.test(uploadName) && (!file.type || inlineMimeTypes.has(file.type));
   const options = { attachment, size };
-  await interaction.editReply(progressView(origin, 'upload')).catch(() => {});
+  await interaction.editReply(progressView(origin, 'upload', undefined, { local })).catch(() => {});
   for (const preview of inline ? [true, false] : [false]) {
     try {
       return await interaction.editReply(downloadView(result, origin, { ...options, inline: preview }));
     } catch (error) {
-      console.warn(`Discord ${preview ? 'video preview' : 'attachment'} upload failed${discordErrorCode(error)}.`);
+      console.warn(`Discord ${preview ? 'inline media' : 'attachment'} upload failed${discordErrorCode(error)}.`);
     }
   }
   return interaction.editReply(downloadView(result, origin, { size, reason: 'upload' }));
 }
 
 async function showDownload(
-  interaction: ChatInputCommandInteraction | MessageComponentInteraction, item: Media, origin: Origin, target: Target,
-  lower?: { id: string; quality: string }, refresh?: () => Promise<Media | undefined>,
+  interaction: DownloadInteraction, item: Media, origin: Origin, target: Target,
+  lower?: { id: string; quality: string }, refresh?: () => Promise<Media | undefined>, hostUpload?: string,
 ) {
-  return deliver(interaction, await fetchMedia(interaction, item, origin, target, refresh), origin, target, lower);
+  return deliver(interaction, await fetchMedia(interaction, item, origin, target, refresh), origin, target, lower, hostUpload);
 }
 
-function showPicker(interaction: ChatInputCommandInteraction | ButtonInteraction, items: Media[], request: Request, origin: Origin) {
+function showPicker(interaction: ReplyableCommand, items: Media[], request: Request, origin: Origin) {
   if (pickers.size >= 500) pickers.delete(pickers.keys().next().value!);
   pickers.set(interaction.id, { items, service: request.service, host: request.host, expires: Date.now() + pickerLifetime });
   return interaction.editReply(pickerView(interaction.id, items, 0, origin));
 }
 
 // Tries each quality from the best down, keeping the first file that fits the upload limit.
-async function fitDownload(interaction: ChatInputCommandInteraction | ButtonInteraction, request: Request, origin: Origin, target: Target) {
+async function fitDownload(
+  interaction: ReplyableCommand, key: string, request: Request, origin: Origin, target: Target,
+) {
   let quality = 'max';
   let retried = false;
+  let previousRequested: string | undefined;
+  let previousSize: number | undefined;
   for (;;) {
     const requested = quality;
     const result = await cobalt.download(request.url, request.mode, requested);
@@ -202,23 +205,27 @@ async function fitDownload(interaction: ChatInputCommandInteraction | ButtonInte
     };
     const note = retried ? `Too large for ${target.host ? hosts[target.host].name : 'Discord'}, trying ${requested}p.` : undefined;
     const fetched = await fetchMedia(interaction, result.item, origin, target, refresh, note);
+    const size = 'reason' in fetched.file && fetched.file.reason === 'size' ? fetched.file.size : undefined;
     const next = 'reason' in fetched.file && fetched.file.reason === 'size'
-      ? fitQuality(requested, fetched.item.filename) : undefined;
-    if (!next) return deliver(interaction, fetched, origin, target);
+      ? nextFitQuality({ requested, filename: fetched.item.filename, size, limit: target.limit, previousRequested, previousSize })
+      : undefined;
+    if (!next) return deliver(interaction, fetched, origin, target, undefined, key);
+    previousRequested = requested;
+    previousSize = size;
     retried = true;
     quality = next;
   }
 }
 
 async function resolve(
-  interaction: ChatInputCommandInteraction | ButtonInteraction, key: string, request: Request, quality?: string,
+  interaction: ReplyableCommand, key: string, request: Request, quality?: string,
 ) {
   const origin = { service: request.service, user: interaction.user.id };
   const guildId = interaction.guildId;
   const target = targetFor(interaction, request.host);
   try {
     if (quality === 'fit' || quality === 'discord') {
-      await fitDownload(interaction, request, origin, target);
+      await fitDownload(interaction, key, request, origin, target);
     } else {
       const result = await cobalt.download(request.url, request.mode, quality);
       if (result.type === 'file') {
@@ -227,7 +234,7 @@ async function resolve(
           const again = await cobalt.download(request.url, request.mode, quality);
           return again.type === 'file' ? again.item : undefined;
         };
-        await showDownload(interaction, result.item, origin, target, next ? { id: key, quality: next } : undefined, refresh);
+        await showDownload(interaction, result.item, origin, target, next ? { id: key, quality: next } : undefined, refresh, key);
       } else {
         await showPicker(interaction, result.items, request, origin);
       }
@@ -248,7 +255,7 @@ async function download(interaction: ChatInputCommandInteraction) {
   }
   active++;
   try {
-    const url = httpUrl(interaction.options.getString('url', true));
+    const url = extractUrl(interaction.options.getString('url', true));
     if (!url) {
       await interaction.reply(problem('Invalid link', 'Enter a full http or https media link.'));
       stats.record(interaction.id, interaction.guildId, interaction.user.id, 'bot.invalid_url');
@@ -261,8 +268,35 @@ async function download(interaction: ChatInputCommandInteraction) {
     const request = { url: url.href, mode, service: serviceName(url), host, expires: Date.now() + pickerLifetime };
     if (requests.size >= 500) requests.delete(requests.keys().next().value!);
     requests.set(interaction.id, request);
-    await interaction.reply(progressView({ service: request.service, user: interaction.user.id }, 'resolve'));
+    await interaction.reply(progressView({ service: request.service, user: interaction.user.id }, 'resolve', undefined, { target: host && hosts[host].name }));
     await resolve(interaction, interaction.id, request, quality);
+  } finally {
+    active--;
+  }
+}
+
+async function downloadFromMessage(interaction: MessageContextMenuCommandInteraction) {
+  if (active >= activeLimit) {
+    await interaction.reply(busy());
+    return;
+  }
+  const message = interaction.targetMessage;
+  const candidates = [
+    message.content,
+    ...message.embeds.flatMap(embed => [embed.url, embed.video?.url, embed.description]),
+  ];
+  const url = candidates.map(value => value ? extractUrl(value) : undefined).find(Boolean);
+  if (!url) {
+    await interaction.reply(privately(problem('No link found', 'That message does not contain a supported media link.')));
+    return;
+  }
+  active++;
+  try {
+    const request: Request = { url: url.href, mode: 'auto', service: serviceName(url), expires: Date.now() + pickerLifetime };
+    if (requests.size >= 500) requests.delete(requests.keys().next().value!);
+    requests.set(interaction.id, request);
+    await interaction.reply(progressView({ service: request.service, user: interaction.user.id }, 'resolve'));
+    await resolve(interaction, interaction.id, request, 'fit');
   } finally {
     active--;
   }
@@ -270,14 +304,34 @@ async function download(interaction: ChatInputCommandInteraction) {
 
 async function retry(interaction: ButtonInteraction, key: string, quality: string) {
   const request = requests.get(key);
-  if (!request || request.expires <= Date.now() || !qualities.includes(quality)) {
+  if (!request || request.expires <= Date.now() || !(qualities as readonly string[]).includes(quality)) {
     return interaction.reply(privately(problem('Link expired', 'Run `/download` again to choose another quality.')));
   }
   if (active >= activeLimit) return interaction.reply(busy());
   active++;
   try {
-    await interaction.update(progressView({ service: request.service, user: interaction.user.id }, 'resolve'));
+    await interaction.update(progressView({ service: request.service, user: interaction.user.id }, 'resolve', undefined, {
+      target: request.host && hosts[request.host].name,
+    }));
     await resolve(interaction, key, request, quality);
+  } finally {
+    active--;
+  }
+}
+
+async function uploadViaHost(interaction: ButtonInteraction, key: string, value: string) {
+  const request = requests.get(key);
+  if (!request || request.expires <= Date.now() || !isHost(value)) {
+    return interaction.reply(privately(problem('Link expired', 'Run `/download` again to upload this file.')));
+  }
+  if (active >= activeLimit) return interaction.reply(busy());
+  active++;
+  try {
+    const hostedRequest: Request = { ...request, host: value };
+    await interaction.update(progressView({ service: request.service, user: interaction.user.id }, 'resolve', undefined, {
+      target: hosts[value].name,
+    }));
+    await resolve(interaction, key, hostedRequest, 'fit');
   } finally {
     active--;
   }
@@ -338,6 +392,7 @@ async function handleComponent(interaction: ButtonInteraction | StringSelectMenu
     return interaction.editReply(sitesView(interaction.applicationId, await cobalt.status()));
   }
   if (action === 'retry' && interaction.isButton()) return retry(interaction, id, position);
+  if (action === 'host' && interaction.isButton()) return uploadViaHost(interaction, id, position);
   if (action === 'stats') {
     let scope: StatsScope;
     if (id === 'global') {
@@ -389,9 +444,11 @@ async function handleComponent(interaction: ButtonInteraction | StringSelectMenu
 }
 
 client.on('interactionCreate', async interaction => {
-  if (!interaction.isChatInputCommand() && !interaction.isButton() && !interaction.isStringSelectMenu()) return;
+  if (!interaction.isChatInputCommand() && !interaction.isMessageContextMenuCommand()
+    && !interaction.isButton() && !interaction.isStringSelectMenu()) return;
   try {
     if (interaction.isChatInputCommand()) await handleCommand(interaction);
+    else if (interaction.isMessageContextMenuCommand()) await downloadFromMessage(interaction);
     else await handleComponent(interaction);
   } catch (error) {
     console.error(`Discord interaction failed${discordErrorCode(error)}.`);

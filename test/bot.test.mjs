@@ -1,0 +1,118 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { ApplicationCommandType, AttachmentBuilder, ComponentType } from 'discord.js';
+import { extractUrl, httpUrl, safeFilename } from '../dist/cobalt.js';
+import { commands } from '../dist/commands.js';
+import { filenameHeight, lowerQuality, nextFitQuality } from '../dist/quality.js';
+import { downloadView, progressView } from '../dist/views.js';
+
+const MiB = 1024 ** 2;
+
+describe('quality stepping (Fit mode)', () => {
+  const basicFilename = 'Baby Shark Dance _ _babyshark Most Viewed Video _ Animal Songs _ PINKFONG Songs for Children - Baby Shark - Pinkfong.mp4';
+
+  it('steps down when Cobalt omits resolution from the filename', () => {
+    assert.equal(filenameHeight(basicFilename), undefined);
+    const step1 = nextFitQuality({ requested: 'max', filename: basicFilename, size: 41 * MiB, limit: 20 * MiB });
+    assert.equal(step1, '1080');
+    // Same byte size between max and 1080 (on a 1080p source) must still step down to 720.
+    const step2 = nextFitQuality({
+      requested: '1080', filename: basicFilename, size: 41 * MiB, limit: 20 * MiB,
+      previousRequested: 'max', previousSize: 41 * MiB,
+    });
+    assert.equal(step2, '720');
+  });
+
+  it('skips qualities that are still clearly above the limit', () => {
+    const next = nextFitQuality({
+      requested: '1080', filename: basicFilename, size: 90 * MiB, limit: 20 * MiB,
+      previousRequested: 'max', previousSize: 90 * MiB,
+    });
+    assert.equal(next, '480');
+  });
+
+  it('uses filename resolution when present, including portrait videos', () => {
+    assert.equal(filenameHeight('youtube_XqZsoesa55w_1920x1080_h264.mp4'), 1080);
+    assert.equal(filenameHeight('tiktok_720x1280.mp4'), 720);
+    assert.equal(filenameHeight('clip_480p.mp4'), 480);
+    assert.equal(
+      nextFitQuality({ requested: 'max', filename: 'youtube_XqZsoesa55w_1920x1080_h264.mp4', size: 41 * MiB, limit: 20 * MiB }),
+      '720',
+    );
+    assert.equal(
+      nextFitQuality({ requested: 'max', filename: 'tiktok_720x1280.mp4', size: 30 * MiB, limit: 20 * MiB }),
+      '480',
+    );
+  });
+
+  it('stops early when two explicit quality levels return the exact same byte size', () => {
+    const next = nextFitQuality({
+      requested: '720', filename: 'video.mp4', size: 32 * MiB, limit: 20 * MiB,
+      previousRequested: '1080', previousSize: 32 * MiB,
+    });
+    assert.equal(next, undefined);
+  });
+
+  it('returns undefined once already at 144p', () => {
+    assert.equal(nextFitQuality({ requested: '144', filename: basicFilename, size: 25 * MiB, limit: 20 * MiB }), undefined);
+    assert.equal(lowerQuality('144'), undefined);
+    assert.equal(lowerQuality(undefined), '720');
+  });
+});
+
+describe('URL extraction and filenames', () => {
+  it('extracts URLs from share captions, angle brackets, and bare domains', () => {
+    assert.equal(extractUrl('https://youtube.com/watch?v=XqZsoesa55w')?.href, 'https://youtube.com/watch?v=XqZsoesa55w');
+    assert.equal(extractUrl('<https://youtu.be/XqZsoesa55w>')?.href, 'https://youtu.be/XqZsoesa55w');
+    assert.equal(
+      extractUrl('Check out this video! https://vm.tiktok.com/ZM123456/, so funny!')?.href,
+      'https://vm.tiktok.com/ZM123456/',
+    );
+    assert.equal(
+      extractUrl('See (https://example.com/a_(b))')?.href,
+      'https://example.com/a_(b)',
+    );
+    assert.equal(extractUrl('youtube.com/watch?v=XqZsoesa55w')?.href, 'https://youtube.com/watch?v=XqZsoesa55w');
+    assert.equal(extractUrl('not a link at all'), undefined);
+    assert.equal(httpUrl('https://user:pass@example.com/v.mp4'), undefined);
+  });
+
+  it('preserves file extensions when truncating long filenames', () => {
+    const long = `${'a'.repeat(150)}.mp4`;
+    const result = safeFilename(long);
+    assert.ok(result && result.length <= 120 && result.endsWith('.mp4'));
+  });
+});
+
+describe('views and commands', () => {
+  const origin = { service: 'YouTube', user: '123456789012345678' };
+  const item = { url: 'https://cobalt.cloudwaddie.com/#https://youtu.be/XqZsoesa55w', filename: 'video.mp4' };
+
+  it('registers the Download media message context menu command', () => {
+    const json = commands.map(command => command.toJSON());
+    const context = json.find(command => command.name === 'Download media');
+    assert.ok(context);
+    assert.equal(context.type, ApplicationCommandType.Message);
+  });
+
+  it('shows the ffmpeg processing step only for local jobs', () => {
+    const direct = JSON.stringify(progressView(origin, 'download').components[0].toJSON());
+    const local = JSON.stringify(progressView(origin, 'process', undefined, { local: true }).components[0].toJSON());
+    assert.ok(!direct.includes('Process media'));
+    assert.ok(local.includes('Merging with ffmpeg'));
+  });
+
+  it('adds one-click Litterbox and Catbox buttons on oversized Discord cards', () => {
+    const view = downloadView(item, origin, { reason: 'size', limit: 20 * MiB, hostUpload: 'req123' });
+    const json = JSON.stringify(view.components[0].toJSON());
+    assert.ok(json.includes('host:req123:litterbox'));
+    assert.ok(json.includes('host:req123:catbox'));
+  });
+
+  it('renders inline MediaGallery when inline is true', () => {
+    const attachment = new AttachmentBuilder(Buffer.from('img'), { name: 'photo.png' });
+    const view = downloadView({ ...item, filename: 'photo.png' }, origin, { attachment, size: 3, inline: true });
+    const components = view.components[0].toJSON().components;
+    assert.ok(components.some(component => component.type === ComponentType.MediaGallery));
+  });
+});

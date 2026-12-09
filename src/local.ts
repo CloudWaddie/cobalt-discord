@@ -1,8 +1,8 @@
 import { spawn } from 'node:child_process';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fetchAttachment, type Progress } from './attachment.js';
+import { fetchToFile, type Progress } from './attachment.js';
 import type { LocalJob } from './cobalt.js';
 
 // Mirrors the processing the Cobalt server and web app apply to local-processing responses.
@@ -55,7 +55,9 @@ function run(args: string[]) {
   });
 }
 
-export async function processLocally(job: LocalJob, filename: string, limit: number, onProgress?: Progress, timeout?: number) {
+export async function processLocally(
+  job: LocalJob, filename: string, limit: number, onProgress?: Progress, timeout?: number, onStage?: () => void,
+) {
   const extension = filename.match(/\.([a-z0-9]{1,5})$/i)?.[1].toLowerCase();
   if (!extension) return { reason: 'process' } as const;
   const dir = await mkdtemp(join(tmpdir(), 'cobalt-'));
@@ -64,20 +66,23 @@ export async function processLocally(job: LocalJob, filename: string, limit: num
     let received = 0;
     for (const [index, tunnel] of job.tunnels.entries()) {
       const offset = received;
-      const file = await fetchAttachment(tunnel, limit - offset, (bytes, total, estimated) =>
-        onProgress?.(offset + bytes, total === undefined ? undefined : offset + total, estimated), true, timeout);
-      if ('reason' in file) return file;
-      received += file.buffer.length;
       const input = join(dir, `input${index}`);
-      await writeFile(input, file.buffer);
+      const file = await fetchToFile(tunnel, input, limit - offset, (bytes, total, estimated) =>
+        onProgress?.(offset + bytes, total === undefined ? undefined : offset + total, estimated), true, timeout);
+      if ('reason' in file) {
+        return file.reason === 'size' && file.size !== undefined
+          ? { ...file, size: offset + file.size } : file;
+      }
+      received += file.size;
       inputs.push(input);
     }
+    onStage?.();
     const output = join(dir, `output.${extension}`);
     if (!await run(ffmpegArgs(job, inputs, output, extension))) return { reason: 'process' } as const;
-    const buffer = await readFile(output);
-    if (!buffer.length) return { reason: 'empty' } as const;
-    if (buffer.length > limit) return { reason: 'size' } as const;
-    return { buffer, type: job.type, filename };
+    const { size } = await stat(output);
+    if (!size) return { reason: 'empty' } as const;
+    if (size > limit) return { reason: 'size', size } as const;
+    return { buffer: await readFile(output), type: job.type, filename };
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

@@ -75,11 +75,12 @@ export function problem(title: string, description: string) {
   return message(card(title, description, colors.error));
 }
 
-export type Step = 'resolve' | 'download' | 'upload';
+export type Step = 'resolve' | 'download' | 'process' | 'upload';
 export type Transfer = { received: number; total?: number; estimated: boolean };
-const steps: [Step, string, string, string][] = [
+const baseSteps: [Step, string, string, string][] = [
   ['resolve', 'Find the media', 'Finding the media', 'Found the media'],
   ['download', 'Download the file', 'Downloading', 'Downloaded'],
+  ['process', 'Process media', 'Merging with ffmpeg', 'Processed media'],
   ['upload', 'Upload to Discord', 'Uploading to Discord', 'Uploaded'],
 ];
 
@@ -90,10 +91,15 @@ function progressBar(percent: number) {
     : `\`${'▰'.repeat(filled)}${'▱'.repeat(10 - filled)}\``;
 }
 
-/** `target` names where the file is uploaded, `note` explains a retry. */
-export function progressView(origin: Origin, step: Step, transfer?: Transfer, context: { target?: string; note?: string } = {}) {
-  const current = steps.findIndex(([key]) => key === step);
-  const named = steps.map(labels => labels.map(label => context.target ? label.replace('Discord', context.target) : label) as typeof labels);
+/** `target` names where the file is uploaded, `note` explains a retry, `local` adds the ffmpeg step. */
+export function progressView(
+  origin: Origin, step: Step, transfer?: Transfer, context: { target?: string; note?: string; local?: boolean } = {},
+) {
+  const activeSteps = context.local || step === 'process'
+    ? baseSteps
+    : baseSteps.filter(([key]) => key !== 'process');
+  const current = activeSteps.findIndex(([key]) => key === step);
+  const named = activeSteps.map(labels => labels.map(label => context.target ? label.replace('Discord', context.target) : label) as typeof labels);
   const lines = named.map(([key, pending, active, done], index) => {
     if (index < current) return `${icon('done')} ${done}`;
     if (index > current) return `${icon('pending')} ${pending}`;
@@ -129,9 +135,9 @@ const embeddable = /\.(mp4|webm|mov|gif|png|jpe?g|webp)$/i;
 
 export function downloadView(item: Media, origin: Origin, options: {
   attachment?: AttachmentBuilder; size?: number; inline?: boolean; reason?: AttachmentFailure; limit?: number;
-  lower?: { id: string; quality: string }; hosted?: Hosted & { host: string };
+  lower?: { id: string; quality: string }; hostUpload?: string; hosted?: Hosted & { host: string };
 } = {}) {
-  const { attachment, size, inline, reason, limit, lower, hosted } = options;
+  const { attachment, size, inline, reason, limit, lower, hostUpload, hosted } = options;
   const extension = item.filename.match(/\.([a-z0-9]{1,8})$/i)?.[1].toUpperCase();
   const heading = text(`### ${escapeMarkdown(item.filename)}\n${subtext(
     origin.service, size !== undefined && formatBytes(size), extension, hosted && `on ${hosted.host}`, requestedBy(origin),
@@ -172,6 +178,12 @@ export function downloadView(item: Media, origin: Origin, options: {
   }
   if (reason === 'size' && lower) {
     buttons.push(button(`Try ${lower.quality}p`, 'retry').setCustomId(`retry:${lower.id}:${lower.quality}`));
+  }
+  if (reason === 'size' && hostUpload) {
+    buttons.push(
+      button('Litterbox (72h)', 'upload').setCustomId(`host:${hostUpload}:litterbox`),
+      button('Catbox', 'upload').setCustomId(`host:${hostUpload}:catbox`),
+    );
   }
   if (buttons.length) box.addActionRowComponents(row(...buttons));
   return { ...message(box), files: attachment ? [attachment] : [], attachments: [] };
@@ -283,6 +295,7 @@ export function statusView(status: CobaltStatus | null, uptimeSeconds: number, e
 
 const commandHelp = [
   ['/download', '`url` `mode` `quality` `upload`', 'Get a file from a link. Mode picks audio only or muted video, quality picks the resolution or the largest that fits, upload sends it to a file host so larger files still embed.'],
+  ['Apps → Download media', '', 'Right-click or long-press any message with a link to download it automatically.'],
   ['/stats', '', 'Download activity for this server, or your own in DMs.'],
   ['/help', '', 'Show this card.'],
 ];

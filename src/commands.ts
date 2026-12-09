@@ -1,4 +1,7 @@
-import { ApplicationIntegrationType, InteractionContextType, SlashCommandBuilder } from 'discord.js';
+import {
+  ApplicationCommandType, ApplicationIntegrationType, ContextMenuCommandBuilder, InteractionContextType,
+  SlashCommandBuilder,
+} from 'discord.js';
 
 export const commands = [
   new SlashCommandBuilder().setName('download').setDescription('Download media from a link')
@@ -16,6 +19,7 @@ export const commands = [
       { name: 'Litterbox (72 hours)', value: 'litterbox' },
       { name: 'tmpfiles.org (60 minutes)', value: 'tmpfiles' },
     )),
+  new ContextMenuCommandBuilder().setName('Download media').setType(ApplicationCommandType.Message),
   new SlashCommandBuilder().setName('stats').setDescription('View server or personal download statistics'),
   new SlashCommandBuilder().setName('admin').setDescription('Bot operator commands')
     .addSubcommand(command => command.setName('stats').setDescription('View bot-wide download totals and errors'))

@@ -61,6 +61,37 @@ export function httpUrl(value: unknown): URL | undefined {
   }
 }
 
+function stripTrailingPunctuation(raw: string) {
+  let value = raw;
+  while (value.length) {
+    const last = value.at(-1)!;
+    if ('.,!?;:\'"'.includes(last)) {
+      value = value.slice(0, -1);
+    } else if (last === ')' && (value.match(/\)/g)?.length ?? 0) > (value.match(/\(/g)?.length ?? 0)) {
+      value = value.slice(0, -1);
+    } else if (last === ']' && (value.match(/\]/g)?.length ?? 0) > (value.match(/\[/g)?.length ?? 0)) {
+      value = value.slice(0, -1);
+    } else {
+      break;
+    }
+  }
+  return value;
+}
+
+/** Extracts the first http(s) URL from free-form text, or accepts a bare domain/path link. */
+export function extractUrl(input: string): URL | undefined {
+  const trimmed = input.trim();
+  if (!trimmed) return;
+  for (const match of trimmed.matchAll(/https?:\/\/[^\s<>]+/gi)) {
+    const url = httpUrl(stripTrailingPunctuation(match[0]));
+    if (url) return url;
+  }
+  const unwrapped = stripTrailingPunctuation(trimmed.replace(/^<(.+)>$/, '$1').trim());
+  if (/^[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}(?:[/:?#][^\s<>]*)?$/i.test(unwrapped)) {
+    return httpUrl(`https://${unwrapped}`);
+  }
+}
+
 export function safeFilename(filename: unknown) {
   if (typeof filename !== 'string') return;
   const cleaned = filename.split(/[\\/]/).at(-1)?.replace(/[^\p{L}\p{N} ._()-]/gu, '_').trim();
