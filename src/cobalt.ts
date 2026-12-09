@@ -63,8 +63,11 @@ export function httpUrl(value: unknown): URL | undefined {
 
 export function safeFilename(filename: unknown) {
   if (typeof filename !== 'string') return;
-  const cleaned = filename.split(/[\\/]/).at(-1)?.replace(/[^\p{L}\p{N} ._()-]/gu, '_').trim().slice(0, 120);
-  return cleaned && !/^\.+$/.test(cleaned) ? cleaned : undefined;
+  const cleaned = filename.split(/[\\/]/).at(-1)?.replace(/[^\p{L}\p{N} ._()-]/gu, '_').trim();
+  if (!cleaned || /^\.+$/.test(cleaned)) return;
+  if (cleaned.length <= 120) return cleaned;
+  const ext = cleaned.match(/(\.[a-z0-9]{1,5})$/i)?.[1] ?? '';
+  return `${cleaned.slice(0, 120 - ext.length).trimEnd()}${ext}`;
 }
 
 export type CobaltStatus = {
