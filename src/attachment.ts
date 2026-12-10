@@ -9,6 +9,24 @@ function isPublic(address: string) {
   return ipaddr.process(address).range() === 'unicast';
 }
 
+let internalCobalt: { publicOrigin: string; internalOrigin: string } | undefined;
+
+/** Routes same-origin Cobalt tunnel fetches over an internal Docker/localhost URL to avoid public egress. */
+export function setInternalCobalt(publicEndpoint?: URL, internalEndpoint?: URL) {
+  internalCobalt = publicEndpoint && internalEndpoint
+    ? { publicOrigin: publicEndpoint.origin, internalOrigin: internalEndpoint.origin }
+    : undefined;
+}
+
+export function resolveFetchTarget(link: string, allowInternal = true) {
+  const url = httpUrl(link);
+  if (!url) return undefined;
+  if (allowInternal && internalCobalt && url.origin === internalCobalt.publicOrigin) {
+    return { url: new URL(`${url.pathname}${url.search}`, internalCobalt.internalOrigin), internal: true };
+  }
+  return { url, internal: false };
+}
+
 const dispatcher = new Agent({
   connect: {
     lookup(hostname, options, callback) {
@@ -70,12 +88,16 @@ async function fetchOnce(
   const signal = AbortSignal.timeout(timeout);
   try {
     for (let redirects = 0; redirects <= 4; redirects++) {
-      const url = httpUrl(next);
-      if (!url || (url.port && !['80', '443'].includes(url.port))) return { reason: 'source' };
-      const host = url.hostname.replace(/^\[|\]$/g, '');
-      if (ipaddr.isValid(host) && !isPublic(host)) return { reason: 'source' };
+      const target = resolveFetchTarget(next, redirects === 0);
+      if (!target) return { reason: 'source' };
+      const { url, internal } = target;
+      if (!internal) {
+        if (url.port && !['80', '443'].includes(url.port)) return { reason: 'source' };
+        const host = url.hostname.replace(/^\[|\]$/g, '');
+        if (ipaddr.isValid(host) && !isPublic(host)) return { reason: 'source' };
+      }
 
-      const response = await fetch(url, { dispatcher, redirect: 'manual', signal });
+      const response = await fetch(url, { ...(internal ? {} : { dispatcher }), redirect: 'manual', signal });
       if ([301, 302, 303, 307, 308].includes(response.status)) {
         await response.body?.cancel();
         const location = response.headers.get('location');

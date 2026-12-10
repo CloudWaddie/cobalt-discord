@@ -3,7 +3,7 @@ import {
   type ButtonInteraction, type MessageComponentInteraction, type MessageContextMenuCommandInteraction,
   type StringSelectMenuInteraction,
 } from 'discord.js';
-import { closeAttachments, fetchAttachment } from './attachment.js';
+import { closeAttachments, fetchAttachment, setInternalCobalt } from './attachment.js';
 import { hosts, isHost, uploadToHost, type Host } from './hosts.js';
 import { processLocally } from './local.js';
 import { createCobalt, DownloadError, extractUrl, httpUrl, type Media } from './cobalt.js';
@@ -20,18 +20,23 @@ const token = process.env.DISCORD_TOKEN?.trim();
 const admin = process.env.ADMIN_USER_ID?.trim();
 const guild = process.env.DISCORD_GUILD_ID?.trim();
 const endpoint = httpUrl(process.env.COBALT_API_URL?.trim());
+const internalValue = process.env.COBALT_INTERNAL_URL?.trim();
+const internalEndpoint = internalValue ? httpUrl(internalValue) : undefined;
 const webValue = process.env.COBALT_WEB_URL?.trim();
 const web = webValue ? httpUrl(webValue) : undefined;
 const maxMiB = Number(process.env.MAX_ATTACHMENT_MIB ?? '25');
 const snowflake = /^\d{17,20}$/;
 if (!token || !admin || !snowflake.test(admin) || (guild && !snowflake.test(guild))
-  || !endpoint || endpoint.search || endpoint.hash || (webValue && (!web || web.search || web.hash))
+  || !endpoint || endpoint.search || endpoint.hash
+  || (internalValue && (!internalEndpoint || internalEndpoint.search || internalEndpoint.hash))
+  || (webValue && (!web || web.search || web.hash))
   || !Number.isInteger(maxMiB) || maxMiB < 1 || maxMiB > 100) {
-  console.error('Check DISCORD_TOKEN, ADMIN_USER_ID, DISCORD_GUILD_ID, COBALT_API_URL, COBALT_WEB_URL, and MAX_ATTACHMENT_MIB in .env.');
+  console.error('Check DISCORD_TOKEN, ADMIN_USER_ID, DISCORD_GUILD_ID, COBALT_API_URL, COBALT_INTERNAL_URL, COBALT_WEB_URL, and MAX_ATTACHMENT_MIB in .env.');
   process.exit(1);
 }
 
-const cobalt = createCobalt(endpoint, process.env.COBALT_API_KEY?.trim() ?? '', web);
+if (internalEndpoint) setInternalCobalt(endpoint, internalEndpoint);
+const cobalt = createCobalt(internalEndpoint ?? endpoint, process.env.COBALT_API_KEY?.trim() ?? '', web);
 const stats = openStats();
 const requestMultipart = fetch as unknown as typeof DefaultRestOptions.makeRequest;
 const client = new Client({

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { ApplicationCommandType, AttachmentBuilder, ComponentType } from 'discord.js';
+import { resolveFetchTarget, setInternalCobalt } from '../dist/attachment.js';
 import { extractUrl, httpUrl, safeFilename } from '../dist/cobalt.js';
 import { commands } from '../dist/commands.js';
 import { filenameHeight, lowerQuality, nextFitQuality } from '../dist/quality.js';
@@ -158,5 +159,28 @@ describe('stats error filtering and clearing', () => {
   it('registers /admin clear-errors subcommand', () => {
     const admin = commands.map(command => command.toJSON()).find(command => command.name === 'admin');
     assert.ok(admin?.options?.some(option => option.name === 'clear-errors'));
+  });
+});
+
+describe('internal Cobalt routing', () => {
+  it('rewrites same-origin tunnel URLs to COBALT_INTERNAL_URL while keeping external URLs public', () => {
+    setInternalCobalt(new URL('https://download.cloudwaddie.com/'), new URL('http://cobalt:9000/'));
+    try {
+      const tunnel = resolveFetchTarget('https://download.cloudwaddie.com/tunnel?id=abc&exp=123');
+      assert.equal(tunnel?.internal, true);
+      assert.equal(tunnel?.url.href, 'http://cobalt:9000/tunnel?id=abc&exp=123');
+
+      const external = resolveFetchTarget('https://cdn.bsky.app/img/feed_fullsize/test.jpg');
+      assert.equal(external?.internal, false);
+      assert.equal(external?.url.href, 'https://cdn.bsky.app/img/feed_fullsize/test.jpg');
+
+      const redirect = resolveFetchTarget('https://download.cloudwaddie.com/tunnel?id=abc', false);
+      assert.equal(redirect?.internal, false);
+
+      const directPrivate = resolveFetchTarget('http://127.0.0.1:9000/secret');
+      assert.equal(directPrivate?.internal, false);
+    } finally {
+      setInternalCobalt();
+    }
   });
 });

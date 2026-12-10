@@ -12,7 +12,8 @@ A Discord bot that turns supported media links into public download cards using 
 | --- | --- |
 | `DISCORD_TOKEN` | Bot token from the Discord Developer Portal |
 | `ADMIN_USER_ID` | Your Discord user ID. Enable Developer Mode, then use Copy User ID on your profile. |
-| `COBALT_API_URL` | Base URL of your Cobalt instance |
+| `COBALT_API_URL` | Public base URL of your Cobalt instance |
+| `COBALT_INTERNAL_URL` | Optional internal Docker/localhost URL for Cobalt (e.g. `http://cobalt:9000`). Routes bot API calls and tunnel downloads locally with zero public egress while keeping public download links for Discord users. |
 | `COBALT_API_KEY` | Instance API key. Leave it empty if the instance allows unauthenticated requests. |
 | `COBALT_WEB_URL` | Optional URL of the Cobalt web app, such as `https://cobalt.example.com/`. Download buttons for media the bot converts itself open the link there. |
 | `DISCORD_GUILD_ID` | Optional server ID for server-only registration. Leave empty for global registration and User Install support. |
