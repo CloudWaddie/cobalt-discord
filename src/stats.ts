@@ -12,9 +12,17 @@ const day = 86_400_000;
 export type Period = keyof typeof periods;
 export type StatsScope = { kind: 'global' } | { kind: 'guild' | 'personal'; id: string };
 
-export function openStats() {
-  mkdirSync('data', { recursive: true });
-  const db = new DatabaseSync('data/stats.sqlite');
+/** Excludes user-input rejections (bad/unsupported links, private media, duration limits) from failure stats. */
+export function isCountedError(code: string) {
+  if (code === 'bot.invalid_url') return false;
+  if (code.includes('unsupported') || code.includes('private') || code.includes('unavailable')) return false;
+  if (code.includes('duration') || code.includes('length') || code.endsWith('.too_long')) return false;
+  return true;
+}
+
+export function openStats(path = 'data/stats.sqlite') {
+  if (path !== ':memory:') mkdirSync('data', { recursive: true });
+  const db = new DatabaseSync(path);
   db.exec(`
     PRAGMA busy_timeout = 5000;
     PRAGMA journal_mode = WAL;
@@ -59,10 +67,16 @@ export function openStats() {
     WHERE ${scope} AND error IS NOT NULL
     GROUP BY error ORDER BY count DESC, error LIMIT 5
   `);
+  const deleteAllErrors = db.prepare('DELETE FROM downloads WHERE error IS NOT NULL');
+  const deleteErrorByCode = db.prepare('DELETE FROM downloads WHERE error = ?');
 
   return {
     record(id: string, guildId: string | null, userId: string, error: string | null) {
       insert.run(id, guildId ?? '', Date.now(), error, userId);
+    },
+    clearErrors(code?: string) {
+      const result = code ? deleteErrorByCode.run(code) : deleteAllErrors.run();
+      return Number(result.changes);
     },
     read(period: Period, scope: StatsScope) {
       const { days } = periods[period];

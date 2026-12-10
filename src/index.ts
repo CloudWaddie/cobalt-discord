@@ -10,10 +10,10 @@ import { createCobalt, DownloadError, extractUrl, httpUrl, type Media } from './
 import { commands } from './commands.js';
 import { avatar, banner, syncIcons } from './icons.js';
 import { lowerQuality, nextFitQuality, qualities } from './quality.js';
-import { openStats, periods, type Period, type StatsScope } from './stats.js';
+import { isCountedError, openStats, periods, type Period, type StatsScope } from './stats.js';
 import {
-  downloadView, helpView, pickerPageSize, pickerView, privately, problem, processing, progressView, serviceName,
-  sitesView, statsView, statusView, type Origin,
+  downloadView, helpView, notice, pickerPageSize, pickerView, privately, problem, processing, progressView,
+  serviceName, sitesView, statsView, statusView, type Origin,
 } from './views.js';
 
 const token = process.env.DISCORD_TOKEN?.trim();
@@ -240,7 +240,8 @@ async function resolve(
       }
     }
   } catch (error) {
-    stats.record(interaction.id, guildId, interaction.user.id, error instanceof DownloadError ? error.code : 'bot.delivery');
+    const code = error instanceof DownloadError ? error.code : 'bot.delivery';
+    if (isCountedError(code)) stats.record(interaction.id, guildId, interaction.user.id, code);
     if (!(error instanceof DownloadError)) throw error;
     await interaction.editReply(problem(error.title, error.message));
     return;
@@ -258,7 +259,6 @@ async function download(interaction: ChatInputCommandInteraction) {
     const url = extractUrl(interaction.options.getString('url', true));
     if (!url) {
       await interaction.reply(problem('Invalid link', 'Enter a full http or https media link.'));
-      stats.record(interaction.id, interaction.guildId, interaction.user.id, 'bot.invalid_url');
       return;
     }
     const mode = interaction.options.getString('mode') ?? 'auto';
@@ -368,14 +368,27 @@ async function handleCommand(interaction: ChatInputCommandInteraction) {
       const scope: StatsScope = guildId ? { kind: 'guild', id: guildId } : { kind: 'personal', id: interaction.user.id };
       return showStats(interaction, '7d', scope);
     }
-    case 'admin':
+    case 'admin': {
       if (interaction.user.id !== admin) return interaction.reply(forbidden());
-      if (interaction.options.getSubcommand() === 'stats') {
+      const subcommand = interaction.options.getSubcommand();
+      if (subcommand === 'stats') {
         const scope = { kind: 'global' } as const;
         return showStats(interaction, '7d', scope);
       }
+      if (subcommand === 'clear-errors') {
+        const code = interaction.options.getString('code')?.trim() || undefined;
+        const removed = stats.clearErrors(code);
+        const target = code ? ` for \`${code.replaceAll('`', '')}\`` : '';
+        return interaction.reply(notice(
+          'Errors cleared',
+          removed
+            ? `Removed **${removed}** error ${removed === 1 ? 'record' : 'records'}${target}.`
+            : `No matching error records found${target}.`,
+        ));
+      }
       await interaction.reply(processing('Checking Cobalt', 'Waiting for the instance to respond.'));
       return interaction.editReply(statusView(await cobalt.status(), process.uptime()));
+    }
   }
 }
 

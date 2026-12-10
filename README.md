@@ -32,6 +32,7 @@ Startup replaces the slash command list for this bot in the chosen scope. If you
 | `Apps → Download media` | Message context menu: right-click or long-press any message with a link to download it with **Fit** quality. |
 | `/stats` | View a PNG activity graph, request totals, and success rate. Buttons switch between 7 days, 30 days, and all time. In a server it shows server activity. In DMs it shows your own activity. |
 | `/admin stats` | View bot-wide totals and the five most frequent error codes. |
+| `/admin clear-errors [code]` | Clear recorded error stats (all errors, or a single error code). |
 | `/admin status` | Check uptime, API latency, and Cobalt version. The Details button shows the build and supported services. |
 | `/help` | View usage and an example. The Supported sites button lists the services the Cobalt instance reports. |
 

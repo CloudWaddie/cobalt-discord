@@ -23,7 +23,9 @@ export const commands = [
   new SlashCommandBuilder().setName('stats').setDescription('View server or personal download statistics'),
   new SlashCommandBuilder().setName('admin').setDescription('Bot operator commands')
     .addSubcommand(command => command.setName('stats').setDescription('View bot-wide download totals and errors'))
-    .addSubcommand(command => command.setName('status').setDescription('Check Cobalt availability and bot uptime')),
+    .addSubcommand(command => command.setName('status').setDescription('Check Cobalt availability and bot uptime'))
+    .addSubcommand(command => command.setName('clear-errors').setDescription('Clear recorded error stats')
+      .addStringOption(option => option.setName('code').setDescription('Only clear a specific error code (clears all if omitted)').setMaxLength(100))),
   new SlashCommandBuilder().setName('help').setDescription('See how to use Cobalt downloads'),
 ].map(command => command
   .setIntegrationTypes(ApplicationIntegrationType.GuildInstall, ApplicationIntegrationType.UserInstall)

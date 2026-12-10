@@ -4,6 +4,7 @@ import { ApplicationCommandType, AttachmentBuilder, ComponentType } from 'discor
 import { extractUrl, httpUrl, safeFilename } from '../dist/cobalt.js';
 import { commands } from '../dist/commands.js';
 import { filenameHeight, lowerQuality, nextFitQuality } from '../dist/quality.js';
+import { isCountedError, openStats } from '../dist/stats.js';
 import { downloadView, progressView } from '../dist/views.js';
 
 const MiB = 1024 ** 2;
@@ -114,5 +115,48 @@ describe('views and commands', () => {
     const view = downloadView({ ...item, filename: 'photo.png' }, origin, { attachment, size: 3, inline: true });
     const components = view.components[0].toJSON().components;
     assert.ok(components.some(component => component.type === ComponentType.MediaGallery));
+  });
+});
+
+describe('stats error filtering and clearing', () => {
+  it('excludes user-input errors while counting real operational failures', () => {
+    assert.equal(isCountedError('bot.invalid_url'), false);
+    assert.equal(isCountedError('error.api.link.unsupported'), false);
+    assert.equal(isCountedError('error.api.content.post.unsupported'), false);
+    assert.equal(isCountedError('error.api.content.private'), false);
+    assert.equal(isCountedError('error.api.content.video.unavailable'), false);
+    assert.equal(isCountedError('error.api.content.too_long'), false);
+    assert.equal(isCountedError('cobalt.connection'), true);
+    assert.equal(isCountedError('error.api.youtube.login'), true);
+    assert.equal(isCountedError('bot.delivery'), true);
+  });
+
+  it('clears specific error codes or all errors while keeping successful downloads', () => {
+    const store = openStats(':memory:');
+    try {
+      store.record('1', 'g1', 'u1', null);
+      store.record('2', 'g1', 'u1', 'cobalt.connection');
+      store.record('3', 'g1', 'u1', 'cobalt.connection');
+      store.record('4', 'g1', 'u1', 'error.api.youtube.login');
+
+      assert.equal(store.clearErrors('cobalt.connection'), 2);
+      let summary = store.read('7d', { kind: 'global' });
+      assert.equal(summary.requests, 2);
+      assert.equal(summary.failures, 1);
+      assert.deepEqual(summary.errors.map(row => ({ ...row })), [{ error: 'error.api.youtube.login', count: 1 }]);
+
+      assert.equal(store.clearErrors(), 1);
+      summary = store.read('7d', { kind: 'global' });
+      assert.equal(summary.requests, 1);
+      assert.equal(summary.failures, 0);
+      assert.deepEqual(summary.errors, []);
+    } finally {
+      store.close();
+    }
+  });
+
+  it('registers /admin clear-errors subcommand', () => {
+    const admin = commands.map(command => command.toJSON()).find(command => command.name === 'admin');
+    assert.ok(admin?.options?.some(option => option.name === 'clear-errors'));
   });
 });

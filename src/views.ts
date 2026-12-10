@@ -71,6 +71,8 @@ const formatBytes = (bytes: number) => bytes >= 1024 ** 2
 
 export const processing = (title: string, description?: string) => message(card(title, description));
 
+export const notice = (title: string, description: string) => message(card(title, description, colors.ready));
+
 export function problem(title: string, description: string) {
   return message(card(title, description, colors.error));
 }
