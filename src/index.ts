@@ -3,9 +3,9 @@ import {
   type ButtonInteraction, type MessageComponentInteraction, type MessageContextMenuCommandInteraction,
   type StringSelectMenuInteraction,
 } from 'discord.js';
-import { closeAttachments, fetchAttachment, setInternalCobalt } from './attachment.js';
+import { closeAttachments, exceedsLimit, fetchAttachment, probeSize, setInternalCobalt } from './attachment.js';
 import { hosts, isHost, uploadToHost, type Host } from './hosts.js';
-import { processLocally } from './local.js';
+import { probeLocalSize, processLocally } from './local.js';
 import { createCobalt, DownloadError, extractUrl, httpUrl, type Media } from './cobalt.js';
 import { commands } from './commands.js';
 import { avatar, banner, syncIcons } from './icons.js';
@@ -88,7 +88,7 @@ function targetFor(interaction: DownloadInteraction, host?: Host): Target {
 
 async function fetchMedia(
   interaction: DownloadInteraction, item: Media, origin: Origin, target: Target,
-  refresh?: () => Promise<Media | undefined>, note?: string,
+  refresh?: () => Promise<Media | undefined>, note?: string, skipProbe = false,
 ) {
   const context = { target: target.host && hosts[target.host].name, note, local: Boolean(item.local) };
   await interaction.editReply(progressView(origin, 'download', undefined, context)).catch(() => {});
@@ -109,16 +109,22 @@ async function fetchMedia(
       .then(() => {}, () => {})
       .finally(() => { pendingUpdate = undefined; });
   };
-  const transfer = (media: Media) => media.local
-    ? processLocally(media.local, media.filename, target.limit, onProgress, target.timeout, onStage)
-    : fetchAttachment(media.url, target.limit, onProgress, false, target.timeout);
-  let file = await transfer(item);
-  // YouTube streams on Cobalt fail intermittently; fresh tunnels from a new request often work.
-  for (let attempt = 0; attempt < 2 && refresh && 'reason' in file && (file.reason === 'source' || file.reason === 'empty'); attempt++) {
+  const localRefresh = refresh ? async () => {
     const fresh = await refresh().catch(() => undefined);
-    if (!fresh) break;
-    item = fresh;
-    file = await transfer(item);
+    if (fresh?.local) item = fresh;
+    return fresh?.local;
+  } : undefined;
+  let file = item.local
+    ? await processLocally(item.local, item.filename, target.limit, onProgress, target.timeout, onStage, localRefresh, skipProbe)
+    : await fetchAttachment(item.url, target.limit, onProgress, false, target.timeout);
+  // YouTube streams on Cobalt fail intermittently; fresh tunnels from a new request often work.
+  if (!item.local) {
+    for (let attempt = 0; attempt < 2 && refresh && 'reason' in file && (file.reason === 'source' || file.reason === 'empty'); attempt++) {
+      const fresh = await refresh().catch(() => undefined);
+      if (!fresh) break;
+      item = fresh;
+      file = await fetchAttachment(item.url, target.limit, onProgress, false, target.timeout);
+    }
   }
   await pendingUpdate;
   // An empty tunnel would also make the download link useless.
@@ -192,7 +198,12 @@ function showPicker(interaction: ReplyableCommand, items: Media[], request: Requ
   return interaction.editReply(pickerView(interaction.id, items, 0, origin));
 }
 
-// Tries each quality from the best down, keeping the first file that fits the upload limit.
+function probeMediaSize(item: Media, timeout: number) {
+  const probeTimeout = Math.min(timeout, 15_000);
+  return item.local ? probeLocalSize(item.local, probeTimeout) : probeSize(item.url, probeTimeout);
+}
+
+// Tries each quality from the best down, probing sizes first and keeping the first file that fits the upload limit.
 async function fitDownload(
   interaction: ReplyableCommand, key: string, request: Request, origin: Origin, target: Target,
 ) {
@@ -204,12 +215,31 @@ async function fitDownload(
     const requested = quality;
     const result = await cobalt.download(request.url, request.mode, requested);
     if (result.type === 'picker') return showPicker(interaction, result.items, request, origin);
+    const note = retried ? `Too large for ${target.host ? hosts[target.host].name : 'Discord'}, trying ${requested}p.` : undefined;
+    const probed = await probeMediaSize(result.item, target.timeout);
+    if (probed && exceedsLimit(probed.size, target.limit, probed.estimated)) {
+      const next = nextFitQuality({
+        requested, filename: result.item.filename, size: probed.size, limit: target.limit, previousRequested, previousSize,
+      });
+      if (!next) {
+        return deliver(interaction, { item: result.item, file: { reason: 'size', size: probed.size } }, origin, target, undefined, key);
+      }
+      previousRequested = requested;
+      previousSize = probed.size;
+      retried = true;
+      quality = next;
+      await interaction.editReply(progressView(origin, 'resolve', undefined, {
+        target: target.host && hosts[target.host].name,
+        note: `Too large for ${target.host ? hosts[target.host].name : 'Discord'}, trying ${next}p.`,
+        local: Boolean(result.item.local),
+      })).catch(() => {});
+      continue;
+    }
     const refresh = async () => {
       const again = await cobalt.download(request.url, request.mode, requested);
       return again.type === 'file' ? again.item : undefined;
     };
-    const note = retried ? `Too large for ${target.host ? hosts[target.host].name : 'Discord'}, trying ${requested}p.` : undefined;
-    const fetched = await fetchMedia(interaction, result.item, origin, target, refresh, note);
+    const fetched = await fetchMedia(interaction, result.item, origin, target, refresh, note, true);
     const size = 'reason' in fetched.file && fetched.file.reason === 'size' ? fetched.file.size : undefined;
     const next = 'reason' in fetched.file && fetched.file.reason === 'size'
       ? nextFitQuality({ requested, filename: fetched.item.filename, size, limit: target.limit, previousRequested, previousSize })

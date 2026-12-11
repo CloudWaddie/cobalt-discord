@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fetchToFile, type Progress } from './attachment.js';
+import { exceedsLimit, fetchToFile, probeSize, type Progress, type SizeProbe } from './attachment.js';
 import type { LocalJob } from './cobalt.js';
 
 // Mirrors the processing the Cobalt server and web app apply to local-processing responses.
@@ -55,20 +55,51 @@ function run(args: string[]) {
   });
 }
 
+/** Probes all tunnels in parallel to estimate combined size before downloading any bytes. */
+export async function probeLocalSize(job: LocalJob, timeout = 15_000): Promise<SizeProbe | undefined> {
+  const probes = await Promise.all(job.tunnels.map(tunnel => probeSize(tunnel, timeout)));
+  let size = 0;
+  let estimated = false;
+  for (const probe of probes) {
+    if (!probe) continue;
+    size += probe.size;
+    if (probe.estimated) estimated = true;
+  }
+  return size > 0 ? { size, estimated } : undefined;
+}
+
 export async function processLocally(
   job: LocalJob, filename: string, limit: number, onProgress?: Progress, timeout?: number, onStage?: () => void,
+  refresh?: () => Promise<LocalJob | undefined>, skipProbe = false,
 ) {
   const extension = filename.match(/\.([a-z0-9]{1,5})$/i)?.[1].toLowerCase();
   if (!extension) return { reason: 'process' } as const;
+  if (!skipProbe && job.tunnels.length > 1) {
+    const probed = await probeLocalSize(job, Math.min(timeout ?? 15_000, 15_000));
+    if (probed && exceedsLimit(probed.size, limit, probed.estimated)) {
+      return { reason: 'size', size: probed.size } as const;
+    }
+  }
   const dir = await mkdtemp(join(tmpdir(), 'cobalt-'));
   try {
     const inputs: string[] = [];
+    let currentJob = job;
+    let refreshes = 0;
     let received = 0;
-    for (const [index, tunnel] of job.tunnels.entries()) {
+    for (let index = 0; index < currentJob.tunnels.length; index++) {
       const offset = received;
       const input = join(dir, `input${index}`);
-      const file = await fetchToFile(tunnel, input, limit - offset, (bytes, total, estimated) =>
+      let file = await fetchToFile(currentJob.tunnels[index], input, limit - offset, (bytes, total, estimated) =>
         onProgress?.(offset + bytes, total === undefined ? undefined : offset + total, estimated), true, timeout);
+      // Only re-fetch the failed tunnel instead of re-downloading earlier tunnels that already succeeded.
+      while (refreshes < 2 && refresh && 'reason' in file && (file.reason === 'source' || file.reason === 'empty')) {
+        refreshes++;
+        const fresh = await refresh().catch(() => undefined);
+        if (!fresh || fresh.tunnels.length !== currentJob.tunnels.length) break;
+        currentJob = fresh;
+        file = await fetchToFile(currentJob.tunnels[index], input, limit - offset, (bytes, total, estimated) =>
+          onProgress?.(offset + bytes, total === undefined ? undefined : offset + total, estimated), true, timeout);
+      }
       if ('reason' in file) {
         return file.reason === 'size' && file.size !== undefined
           ? { ...file, size: offset + file.size } : file;
@@ -78,11 +109,11 @@ export async function processLocally(
     }
     onStage?.();
     const output = join(dir, `output.${extension}`);
-    if (!await run(ffmpegArgs(job, inputs, output, extension))) return { reason: 'process' } as const;
+    if (!await run(ffmpegArgs(currentJob, inputs, output, extension))) return { reason: 'process' } as const;
     const { size } = await stat(output);
     if (!size) return { reason: 'empty' } as const;
     if (size > limit) return { reason: 'size', size } as const;
-    return { buffer: await readFile(output), type: job.type, filename };
+    return { buffer: await readFile(output), type: currentJob.type, filename };
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

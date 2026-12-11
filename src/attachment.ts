@@ -75,6 +75,67 @@ function retryable(result: BufferResult | FileResult) {
   return result.reason === 'empty' || (result.reason === 'source' && /^HTTP 5\d\d$/.test(result.diagnostic ?? ''));
 }
 
+/** Cobalt's Estimated-Content-Length includes a ~10% buffer, so only reject pre-download when clearly over limit. */
+const estimatedSizeMargin = 1.25;
+
+export function exceedsLimit(size: number, limit: number, estimated: boolean) {
+  return estimated ? size > limit * estimatedSizeMargin : size > limit;
+}
+
+function parseSizes(headers: { get(name: string): string | null }) {
+  const length = Number(headers.get('content-length'));
+  const encoding = headers.get('content-encoding');
+  const total = Number.isSafeInteger(length) && length > 0 && (!encoding || encoding === 'identity')
+    ? length : undefined;
+  const estimate = Number(headers.get('estimated-content-length'));
+  const approximate = total === undefined && Number.isSafeInteger(estimate) && estimate > 0;
+  return { total, estimate, approximate };
+}
+
+async function requestWithRedirects(link: string, method: 'GET' | 'HEAD', signal: AbortSignal) {
+  let next = link;
+  for (let redirects = 0; redirects <= 4; redirects++) {
+    const target = resolveFetchTarget(next, redirects === 0);
+    if (!target) return undefined;
+    const { url, internal } = target;
+    if (!internal) {
+      if (url.port && !['80', '443'].includes(url.port)) return undefined;
+      const host = url.hostname.replace(/^\[|\]$/g, '');
+      if (ipaddr.isValid(host) && !isPublic(host)) return undefined;
+    }
+
+    const response = await fetch(url, { method, ...(internal ? {} : { dispatcher }), redirect: 'manual', signal });
+    if ([301, 302, 303, 307, 308].includes(response.status)) {
+      await response.body?.cancel();
+      const location = response.headers.get('location');
+      if (!location) return undefined;
+      next = new URL(location, url).href;
+      continue;
+    }
+    return response;
+  }
+  return undefined;
+}
+
+export type SizeProbe = { size: number; estimated: boolean };
+
+/** Probes a media or tunnel URL with HEAD to learn its size without downloading the body. */
+export async function probeSize(link: string, timeout = 15_000): Promise<SizeProbe | undefined> {
+  const signal = AbortSignal.timeout(timeout);
+  try {
+    const response = await requestWithRedirects(link, 'HEAD', signal);
+    if (!response) return undefined;
+    await response.body?.cancel();
+    if (!response.ok) return undefined;
+    const { total, estimate, approximate } = parseSizes(response.headers);
+    if (total !== undefined) return { size: total, estimated: false };
+    if (approximate) return { size: estimate, estimated: true };
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
 async function fetchOnce(
   link: string, limit: number, onProgress: Progress | undefined, anyType: boolean, timeout: number,
 ): Promise<BufferResult>;
@@ -84,88 +145,69 @@ async function fetchOnce(
 async function fetchOnce(
   link: string, limit: number, onProgress: Progress | undefined, anyType: boolean, timeout: number, dest?: string,
 ): Promise<BufferResult | FileResult> {
-  let next = link;
   const signal = AbortSignal.timeout(timeout);
   try {
-    for (let redirects = 0; redirects <= 4; redirects++) {
-      const target = resolveFetchTarget(next, redirects === 0);
-      if (!target) return { reason: 'source' };
-      const { url, internal } = target;
-      if (!internal) {
-        if (url.port && !['80', '443'].includes(url.port)) return { reason: 'source' };
-        const host = url.hostname.replace(/^\[|\]$/g, '');
-        if (ipaddr.isValid(host) && !isPublic(host)) return { reason: 'source' };
-      }
+    const response = await requestWithRedirects(link, 'GET', signal);
+    if (!response) return { reason: 'source' };
 
-      const response = await fetch(url, { ...(internal ? {} : { dispatcher }), redirect: 'manual', signal });
-      if ([301, 302, 303, 307, 308].includes(response.status)) {
-        await response.body?.cancel();
-        const location = response.headers.get('location');
-        if (!location) return { reason: 'source' };
-        next = new URL(location, url).href;
-        continue;
-      }
-
-      const length = Number(response.headers.get('content-length'));
-      const encoding = response.headers.get('content-encoding');
-      const total = Number.isSafeInteger(length) && length > 0 && (!encoding || encoding === 'identity')
-        ? length : undefined;
-      const estimate = Number(response.headers.get('estimated-content-length'));
-      const approximate = total === undefined && Number.isSafeInteger(estimate) && estimate > 0;
-      const disposition = response.headers.get('content-disposition');
-      let filename: string | undefined;
-      if (disposition) {
-        try {
-          const parsed = parseDisposition(disposition);
-          if (parsed.type === 'attachment') filename = safeFilename(parsed.parameters.filename);
-        } catch {
-          // A malformed header should not prevent an otherwise valid download.
-        }
-      }
-      const type = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
-      const mediaType = type && /^(audio|video|image)\//.test(type) && type !== 'image/svg+xml';
-      const namedMedia = !type && filename && /\.(mp4|webm|mov|mkv|m4a|mp3|ogg|opus|wav|flac|aac|jpe?g|png|webp|gif|avif|heic)$/i.test(filename);
-      if (!response.ok || !response.body) {
-        await response.body?.cancel();
-        return { reason: 'source', diagnostic: `HTTP ${response.status}` };
-      }
-      if (total !== undefined && total > limit) {
-        await response.body.cancel();
-        return { reason: 'size', size: total };
-      }
-      if (!anyType && !mediaType && type !== 'application/octet-stream' && !namedMedia) {
-        await response.body.cancel();
-        return { reason: 'format' };
-      }
-
-      const chunks: Uint8Array[] = [];
-      let size = 0;
-      const reader = response.body.getReader();
-      const handle = dest ? await open(dest, 'w') : undefined;
-      let keepFile = false;
+    const { total, estimate, approximate } = parseSizes(response.headers);
+    const disposition = response.headers.get('content-disposition');
+    let filename: string | undefined;
+    if (disposition) {
       try {
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          size += value.length;
-          if (size > limit) {
-            await reader.cancel();
-            const knownSize = total ?? (approximate && estimate >= size ? estimate : undefined);
-            return { reason: 'size', size: knownSize };
-          }
-          if (handle) await handle.write(value);
-          else chunks.push(value);
-          onProgress?.(size, approximate ? estimate : total, approximate);
-        }
-        keepFile = size > 0;
-      } finally {
-        reader.releaseLock();
-        await handle?.close();
-        if (dest && !keepFile) await rm(dest, { force: true }).catch(() => {});
+        const parsed = parseDisposition(disposition);
+        if (parsed.type === 'attachment') filename = safeFilename(parsed.parameters.filename);
+      } catch {
+        // A malformed header should not prevent an otherwise valid download.
       }
-      if (!size) return { reason: 'empty' };
-      return dest ? { size, type, filename } : { buffer: Buffer.concat(chunks, size), type, filename };
     }
+    const type = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
+    const mediaType = type && /^(audio|video|image)\//.test(type) && type !== 'image/svg+xml';
+    const namedMedia = !type && filename && /\.(mp4|webm|mov|mkv|m4a|mp3|ogg|opus|wav|flac|aac|jpe?g|png|webp|gif|avif|heic)$/i.test(filename);
+    if (!response.ok || !response.body) {
+      await response.body?.cancel();
+      return { reason: 'source', diagnostic: `HTTP ${response.status}` };
+    }
+    if (total !== undefined && exceedsLimit(total, limit, false)) {
+      await response.body.cancel();
+      return { reason: 'size', size: total };
+    }
+    if (approximate && exceedsLimit(estimate, limit, true)) {
+      await response.body.cancel();
+      return { reason: 'size', size: estimate };
+    }
+    if (!anyType && !mediaType && type !== 'application/octet-stream' && !namedMedia) {
+      await response.body.cancel();
+      return { reason: 'format' };
+    }
+
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    const reader = response.body.getReader();
+    const handle = dest ? await open(dest, 'w') : undefined;
+    let keepFile = false;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.length;
+        if (size > limit) {
+          await reader.cancel();
+          const knownSize = total ?? (approximate && estimate >= size ? estimate : undefined);
+          return { reason: 'size', size: knownSize };
+        }
+        if (handle) await handle.write(value);
+        else chunks.push(value);
+        onProgress?.(size, approximate ? estimate : total, approximate);
+      }
+      keepFile = size > 0;
+    } finally {
+      reader.releaseLock();
+      await handle?.close();
+      if (dest && !keepFile) await rm(dest, { force: true }).catch(() => {});
+    }
+    if (!size) return { reason: 'empty' };
+    return dest ? { size, type, filename } : { buffer: Buffer.concat(chunks, size), type, filename };
   } catch (error) {
     if (signal.aborted) return { reason: 'timeout' };
     const cause = error instanceof Error ? error.cause : undefined;

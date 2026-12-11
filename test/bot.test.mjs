@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
 import { describe, it } from 'node:test';
 import { ApplicationCommandType, AttachmentBuilder, ComponentType } from 'discord.js';
-import { resolveFetchTarget, setInternalCobalt } from '../dist/attachment.js';
+import { exceedsLimit, fetchAttachment, probeSize, resolveFetchTarget, setInternalCobalt } from '../dist/attachment.js';
 import { extractUrl, httpUrl, safeFilename } from '../dist/cobalt.js';
 import { commands } from '../dist/commands.js';
+import { probeLocalSize, processLocally } from '../dist/local.js';
 import { filenameHeight, lowerQuality, nextFitQuality } from '../dist/quality.js';
 import { isCountedError, openStats } from '../dist/stats.js';
 import { downloadView, progressView } from '../dist/views.js';
@@ -181,6 +183,69 @@ describe('internal Cobalt routing', () => {
       assert.equal(directPrivate?.internal, false);
     } finally {
       setInternalCobalt();
+    }
+  });
+});
+
+describe('pre-download size checks and HEAD probing', () => {
+  it('applies exact limit to Content-Length and 1.25x margin to Estimated-Content-Length', () => {
+    assert.equal(exceedsLimit(1001, 1000, false), true);
+    assert.equal(exceedsLimit(1000, 1000, false), false);
+    assert.equal(exceedsLimit(1200, 1000, true), false);
+    assert.equal(exceedsLimit(1251, 1000, true), true);
+  });
+
+  it('probes size via HEAD, aborts on oversized Estimated-Content-Length, and rejects oversized multi-tunnel jobs without GETs', async () => {
+    const methods = [];
+    const server = createServer((req, res) => {
+      methods.push(`${req.method} ${req.url}`);
+      if (req.url === '/estimated') {
+        res.writeHead(200, { 'Content-Type': 'video/mp4', 'Estimated-Content-Length': '50000' });
+        if (req.method === 'HEAD') return res.end();
+        res.end(Buffer.alloc(50000));
+        return;
+      }
+      if (req.url === '/video') {
+        res.writeHead(200, { 'Content-Type': 'video/mp4', 'Content-Length': '900' });
+        return res.end(req.method === 'HEAD' ? undefined : Buffer.alloc(900));
+      }
+      if (req.url === '/audio') {
+        res.writeHead(200, { 'Content-Type': 'audio/mp4', 'Content-Length': '300' });
+        return res.end(req.method === 'HEAD' ? undefined : Buffer.alloc(300));
+      }
+      res.writeHead(404).end();
+    });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address();
+    const pub = new URL('https://cobalt.test/');
+    setInternalCobalt(pub, new URL(`http://127.0.0.1:${port}/`));
+    try {
+      const estProbe = await probeSize('https://cobalt.test/estimated');
+      assert.deepEqual(estProbe, { size: 50000, estimated: true });
+
+      const estFetch = await fetchAttachment('https://cobalt.test/estimated', 1000);
+      assert.deepEqual(estFetch, { reason: 'size', size: 50000 });
+
+      methods.length = 0;
+      const job = {
+        kind: 'merge',
+        tunnels: ['https://cobalt.test/video', 'https://cobalt.test/audio'],
+        subtitles: false,
+        cover: false,
+        cropCover: false,
+        audio: { copy: true },
+        metadata: [],
+      };
+      const localProbe = await probeLocalSize(job);
+      assert.deepEqual(localProbe, { size: 1200, estimated: false });
+
+      methods.length = 0;
+      const localResult = await processLocally(job, 'clip.mp4', 1000);
+      assert.deepEqual(localResult, { reason: 'size', size: 1200 });
+      assert.ok(methods.every(entry => entry.startsWith('HEAD ')), `expected only HEAD requests, got: ${methods.join(', ')}`);
+    } finally {
+      setInternalCobalt();
+      await new Promise(resolve => server.close(resolve));
     }
   });
 });
