@@ -29,10 +29,7 @@ function card(title: string, description?: string, accent = colors.working) {
     .addTextDisplayComponents(text(description ? `## ${title}\n${description}` : `## ${title}`));
 }
 
-const footer = () => text(subtext('[cobalt.cloudwaddie.com](<https://cobalt.cloudwaddie.com>)'));
-
 function message(container: ContainerBuilder) {
-  container.addTextDisplayComponents(footer());
   return {
     flags: MessageFlags.IsComponentsV2 as const,
     allowedMentions: { parse: [] as [] },
