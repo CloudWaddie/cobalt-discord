@@ -1,5 +1,5 @@
 import {
-  ActivityType, AttachmentBuilder, Client, DefaultRestOptions, GatewayIntentBits, type ChatInputCommandInteraction,
+  ActivityType, AttachmentBuilder, Client, ContainerBuilder, DefaultRestOptions, GatewayIntentBits, MessageFlags, TextDisplayBuilder, type ChatInputCommandInteraction,
   type ButtonInteraction, type MessageComponentInteraction, type MessageContextMenuCommandInteraction,
   type StringSelectMenuInteraction,
 } from 'discord.js';
@@ -8,7 +8,7 @@ import { hosts, isHost, uploadToHost, type Host } from './hosts.js';
 import { probeLocalSize, processLocally } from './local.js';
 import { createCobalt, DownloadError, extractUrl, httpUrl, type Media } from './cobalt.js';
 import { commands } from './commands.js';
-import { generateIdaLicense, generateIdaLicenseV2, patchIdaBinary, renderIdaHelp } from './ida.js';
+import { generateIdaLicense, generateIdaLicenseV2, patchIdaBinary, IDA_MAGNETS } from './ida.js';
 import { avatar, banner, syncIcons } from './icons.js';
 import { lowerQuality, nextFitQuality, qualities } from './quality.js';
 import { isCountedError, openStats, periods, type Period, type StatsScope } from './stats.js';
@@ -412,9 +412,16 @@ async function handleCommand(interaction: ChatInputCommandInteraction) {
         return interaction.editReply({ content: `Patched ${replacements} occurrence(s).`, files: [out] });
       }
       if (sub === 'help') {
-        const help = renderIdaHelp();
-        const out = new AttachmentBuilder(Buffer.from(help, 'utf8'), { name: 'ida-mirrors.txt' });
-        return interaction.reply({ content: 'IDA mirrors and magnet links.', files: [out] });
+        const container = new ContainerBuilder().setAccentColor(0x426dff);
+        container.addTextDisplayComponents(new TextDisplayBuilder().setContent('## IDA magnet links'));
+        for (const { label, magnet } of IDA_MAGNETS) {
+          container.addTextDisplayComponents(new TextDisplayBuilder().setContent(`- [${label}](${magnet})`));
+        }
+        return interaction.reply({
+          flags: MessageFlags.IsComponentsV2,
+          allowedMentions: { parse: [] },
+          components: [container],
+        });
       }
       const variant = interaction.options.getString('variant') ?? '9.5';
       const name = interaction.options.getString('name') ?? undefined;
