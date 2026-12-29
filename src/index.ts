@@ -426,7 +426,7 @@ async function handleCommand(interaction: ChatInputCommandInteraction) {
           const rawName = magnet.match(/dn=([^&]+)/)?.[1] ?? label;
           const name = encodeURIComponent(rawName);
           const minimal = `magnet:?xt=urn:btih:${hash}&dn=${name}`;
-          return `- [${label}](${minimal})`;
+          return `- ${label}: ${minimal}`;
         });
         container.addTextDisplayComponents(new TextDisplayBuilder().setContent(lines.join('\n')));
         return interaction.reply({
