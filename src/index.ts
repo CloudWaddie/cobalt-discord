@@ -413,7 +413,14 @@ async function handleCommand(interaction: ChatInputCommandInteraction) {
       }
       if (sub === 'help') {
         const container = new ContainerBuilder().setAccentColor(0x426dff);
-        container.addTextDisplayComponents(new TextDisplayBuilder().setContent('## IDA magnet links'));
+        container.addTextDisplayComponents(new TextDisplayBuilder().setContent(
+          '## IDA 9.5 setup\n'
+          + '1. Download an IDA build from the magnets below.\n'
+          + '2. Patch your OS binary with `/ida patch`: Windows `ida.dll`/`ida32.dll`, Linux `libida.so`/`libida32.so`, macOS `libida.dylib`/`libida32.dylib`.\n'
+          + '3. Generate a license with `/ida license` (name/email optional).\n'
+          + '4. Put the patched binary and `idapro.hexlic` in your IDA directory.\n\n'
+          + '## IDA magnet links',
+        ));
         const lines = IDA_MAGNETS.map(({ label, magnet }) => {
           const hash = magnet.match(/urn:btih:([^&]+)/)?.[1] ?? '';
           const rawName = magnet.match(/dn=([^&]+)/)?.[1] ?? label;
