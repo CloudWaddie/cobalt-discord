@@ -189,3 +189,64 @@ export function generateIdaLicenseV2(): string {
   license.signature = encryptV2(block).toString('hex').toUpperCase();
   return sort(license);
 }
+
+
+const PATCH_SEARCH = Buffer.from('29f4481f796f9f66f2ff13cc4ab5b54f60845db603ba2c0bac8a9bc4b6cbdefc5c62bfc2f5ee850ac45ea97ad347e8b56dba5085af8c8aad9cc2ec626ca78a068006d658f68651da31a0a77c65a70ed73a40d53b08edd403c095aa0bcffa52f313ebcacaaa2ce5024a4e2b9aa70fc6092f38ae094d71e43f7690b5ddd3e9e4f7', 'hex');
+const PATCH_REPLACE = Buffer.from('a107b71c8a08ba5350934f7cf6e81be3a24dc2e35f7200d80cbd70b37ed6811dd2146d3cb7e20ad19b2544c0ef14c5c66ffbbdf226ec3f3d544c04385303ca4a7179299340022f5d50948bcf8a60307e2c196329e51a5296dc419e40fef3ef7c6f015a09ebd979e79615338985643e666c14897f9f597e11f44341f496d56861', 'hex');
+
+export function patchIdaBinary(input: Buffer): { buffer: Buffer; replacements: number } {
+  const buf = Buffer.from(input);
+  let count = 0;
+  let idx = buf.indexOf(PATCH_SEARCH);
+  while (idx !== -1) {
+    buf.set(PATCH_REPLACE, idx);
+    count++;
+    idx = buf.indexOf(PATCH_SEARCH, idx + PATCH_SEARCH.length);
+  }
+  return { buffer: buf, replacements: count };
+}
+
+export const IDA_MIRRORS = [
+  'https://trap.fail (master)',
+  'https://gdb.su',
+  'https://hexrays.su',
+  'https://hexrays.xs5.ch',
+  'http://hexrayst6tfcqxausqtn2dlhngdcvkzux57df6ryrsxi3maupcvzn7id.onion',
+];
+
+export const IDA_MAGNETS: { label: string; magnet: string }[] = [
+  { label: 'IDA Pro 9.5', magnet: 'magnet:?xt=urn:btih:ed810311f1af78b9f9872da12076d2a413bd9ae5&dn=ida95' },
+  { label: 'IDA Pro 9.5 Beta 1', magnet: 'magnet:?xt=urn:btih:ffb182b7024f3356722c6082663ab5a83817dcb2&dn=ida95b1' },
+  { label: 'IDA Pro 9.4 SP1', magnet: 'magnet:?xt=urn:btih:9abff06f074734094e5a241bbd83d33b279508e2&dn=ida94sp1' },
+  { label: 'IDA Pro 9.4 (Hotfix)', magnet: 'magnet:?xt=urn:btih:2b0e738cd3762331db0c16e47ac386c85cf65a4c&dn=ida94hotfix' },
+  { label: 'IDA Pro 9.4', magnet: 'magnet:?xt=urn:btih:030c6b9ae9abb8a9af07863c30ce69475100a76b&dn=ida94' },
+  { label: 'IDA 9.4 Beta 1', magnet: 'magnet:?xt=urn:btih:2549ce21f48e12141ca4259cd50da8a09a118d10&dn=ida94b1' },
+  { label: 'IDA Pro 9.3 SP2', magnet: 'magnet:?xt=urn:btih:57bd6e22aa74309330f6613c0cf9302edd1c586e&dn=ida93sp2' },
+  { label: 'IDA Pro 9.3', magnet: 'magnet:?xt=urn:btih:4520c7a7369ef43b7da462cabb85c44c23493158&dn=ida93' },
+  { label: 'IDA Pro 9.2', magnet: 'magnet:?xt=urn:btih:ce86306a417dd64fab8d26a4983a58412008aa9e&dn=ida92' },
+  { label: 'IDA Pro 9.1', magnet: 'magnet:?xt=urn:btih:f24cfadb8a66b343bf1ff4f0c1386a5f6991c818&dn=ida91' },
+  { label: 'IDA Pro 9.0 (rc1)', magnet: 'magnet:?xt=urn:btih:920c1a578e815e9d0e4b843179306cdcb5e8e00d&dn=idapro90rc1' },
+  { label: 'IDA Pro 9.0 (macOS)', magnet: 'magnet:?xt=urn:btih:38b0b4be77217147933d97583d1a5b67c96e751b&dn=macos_rel' },
+  { label: 'IDA Pro 9.0', magnet: 'magnet:?xt=urn:btih:38d12741f80d444d7e365a0971d26dfc70d23c0c' },
+  { label: 'IDA Pro 8.3', magnet: 'magnet:?xt=urn:btih:eb0af3ca688a74f94d88f22c13ab6138ac7455cf&dn=ida83' },
+  { label: 'IDA Pro 7.7 SP1', magnet: 'magnet:?xt=urn:btih:e50b694c36326da7ca464e1b0bed199f7914db8e' },
+];
+
+export function renderIdaHelp(): string {
+  const lines: string[] = [];
+  lines.push('# IDA mirrors');
+  for (const m of IDA_MIRRORS) lines.push(`- ${m}`);
+  lines.push('');
+  lines.push('# Magnet links');
+  for (const { label, magnet } of IDA_MAGNETS) lines.push(`## ${label}\n${magnet}`);
+  lines.push('');
+  lines.push('# How to use');
+  lines.push('1. Download a build from the mirrors/magnets above.');
+  lines.push('2. Generate a license with /ida license (9.5 or 9.2 variant) -> idapro.hexlic.');
+  lines.push('3. Patch the binary with /ida patch (upload ida.dll/libida.so/etc.) -> patched file.');
+  lines.push('4. Place the patched binary and idapro.hexlic in your IDA directory.');
+  lines.push('');
+  lines.push('# Patching');
+  lines.push('Applies to: ida.dll, ida32.dll, libida.so, libida32.so, libida.dylib, libida32.dylib.');
+  return lines.join('\n');
+}
