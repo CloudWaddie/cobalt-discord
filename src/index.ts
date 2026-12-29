@@ -8,6 +8,7 @@ import { hosts, isHost, uploadToHost, type Host } from './hosts.js';
 import { probeLocalSize, processLocally } from './local.js';
 import { createCobalt, DownloadError, extractUrl, httpUrl, type Media } from './cobalt.js';
 import { commands } from './commands.js';
+import { generateIdaLicense } from './ida.js';
 import { avatar, banner, syncIcons } from './icons.js';
 import { lowerQuality, nextFitQuality, qualities } from './quality.js';
 import { isCountedError, openStats, periods, type Period, type StatsScope } from './stats.js';
@@ -397,6 +398,11 @@ async function handleCommand(interaction: ChatInputCommandInteraction) {
   switch (interaction.commandName) {
     case 'download':
       return download(interaction);
+    case 'ida': {
+      const license = generateIdaLicense();
+      const attachment = new AttachmentBuilder(Buffer.from(license), { name: 'idapro.hexlic' });
+      return interaction.reply({ content: 'IDA license generated.', files: [attachment] });
+    }
     case 'help':
       return interaction.reply(helpView(interaction.applicationId));
     case 'stats': {
