@@ -414,13 +414,13 @@ async function handleCommand(interaction: ChatInputCommandInteraction) {
       if (sub === 'help') {
         const container = new ContainerBuilder().setAccentColor(0x426dff);
         container.addTextDisplayComponents(new TextDisplayBuilder().setContent('## IDA magnet links'));
-        const chunks: { label: string; magnet: string }[][] = [];
-        for (let i = 0; i < IDA_MAGNETS.length; i += 10) chunks.push(IDA_MAGNETS.slice(i, i + 10));
-        for (const chunk of chunks) {
-          container.addTextDisplayComponents(new TextDisplayBuilder().setContent(
-            chunk.map(({ label, magnet }) => `- [${label}](${magnet})`).join('\n'),
-          ));
-        }
+        const lines = IDA_MAGNETS.map(({ label, magnet }) => {
+          const hash = magnet.match(/urn:btih:([^&]+)/)?.[1] ?? '';
+          const name = magnet.match(/dn=([^&]+)/)?.[1] ?? label;
+          const minimal = `magnet:?xt=urn:btih:${hash}&dn=${name}`;
+          return `- [${label}](${minimal})`;
+        });
+        container.addTextDisplayComponents(new TextDisplayBuilder().setContent(lines.join('\n')));
         return interaction.reply({
           flags: MessageFlags.IsComponentsV2,
           allowedMentions: { parse: [] },
