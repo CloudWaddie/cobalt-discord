@@ -416,8 +416,12 @@ async function handleCommand(interaction: ChatInputCommandInteraction) {
         const out = new AttachmentBuilder(Buffer.from(help, 'utf8'), { name: 'ida-mirrors.txt' });
         return interaction.reply({ content: 'IDA mirrors and magnet links.', files: [out] });
       }
-      const variant = (sub === 'license' ? interaction.options.getString('variant') : interaction.options.getString('variant')) ?? '9.5';
-      const license = variant === '9.2' ? generateIdaLicenseV2() : generateIdaLicense();
+      const variant = interaction.options.getString('variant') ?? '9.5';
+      const name = interaction.options.getString('name') ?? undefined;
+      const email = interaction.options.getString('email') ?? undefined;
+      const license = variant === '9.2'
+        ? generateIdaLicenseV2({ name, email })
+        : generateIdaLicense({ name, email });
       const attachment = new AttachmentBuilder(Buffer.from(license), { name: 'idapro.hexlic' });
       return interaction.reply({ content: `IDA license generated (${variant}).`, files: [attachment] });
     }
