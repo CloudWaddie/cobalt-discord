@@ -416,7 +416,8 @@ async function handleCommand(interaction: ChatInputCommandInteraction) {
         container.addTextDisplayComponents(new TextDisplayBuilder().setContent('## IDA magnet links'));
         const lines = IDA_MAGNETS.map(({ label, magnet }) => {
           const hash = magnet.match(/urn:btih:([^&]+)/)?.[1] ?? '';
-          const name = magnet.match(/dn=([^&]+)/)?.[1] ?? label;
+          const rawName = magnet.match(/dn=([^&]+)/)?.[1] ?? label;
+          const name = encodeURIComponent(rawName);
           const minimal = `magnet:?xt=urn:btih:${hash}&dn=${name}`;
           return `- [${label}](${minimal})`;
         });
