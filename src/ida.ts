@@ -257,3 +257,9 @@ export function renderIdaHelp(): string {
   lines.push('Applies to: ida.dll, ida32.dll, libida.so, libida32.so, libida.dylib, libida32.dylib.');
   return lines.join('\n');
 }
+
+export function compactMagnet(item: { label: string; magnet: string }): string {
+  const hash = item.magnet.match(/urn:btih:([^&]+)/)?.[1] ?? '';
+  const rawName = item.magnet.match(/dn=([^&]+)/)?.[1] ?? item.label;
+  return `magnet:?xt=urn:btih:${hash}&dn=${encodeURIComponent(rawName)}`;
+}

@@ -331,3 +331,24 @@ export function sitesView(applicationId: string, status: CobaltStatus | null) {
     .addActionRowComponents(helpFooter(applicationId, true));
   return message(box);
 }
+
+export function idaHelpView(magnets: { label: string; magnet: string }[]) {
+  const box = card('IDA 9.5 setup',
+    '1. Choose a version below and copy its magnet link.\n'
+    + '2. Patch your OS binary with `/ida patch`: Windows `ida.dll`/`ida32.dll`, Linux `libida.so`/`libida32.so`, macOS `libida.dylib`/`libida32.dylib`.\n'
+    + '3. Generate a license with `/ida license`.\n'
+    + '4. Put the patched binary and `idapro.hexlic` in your IDA directory.')
+    .addSeparatorComponents(divider())
+    .addActionRowComponents(new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
+      new StringSelectMenuBuilder().setCustomId('ida:magnet').setPlaceholder('Choose an IDA version')
+        .addOptions(magnets.map(({ label }, index) => ({ label: label.slice(0, 100), value: String(index) }))),
+    ));
+  return message(box);
+}
+
+export function idaMagnetView(label: string, magnet: string) {
+  const box = card(label, 'Copy the magnet link into your torrent client.')
+    .addSeparatorComponents(divider())
+    .addTextDisplayComponents(text('```\n' + magnet + '\n```'));
+  return privately(message(box));
+}
