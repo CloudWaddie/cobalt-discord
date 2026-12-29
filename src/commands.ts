@@ -26,7 +26,11 @@ export const commands = [
     .addSubcommand(command => command.setName('status').setDescription('Check Cobalt availability and bot uptime'))
     .addSubcommand(command => command.setName('clear-errors').setDescription('Clear recorded error stats')
       .addStringOption(option => option.setName('code').setDescription('Only clear a specific error code (clears all if omitted)').setMaxLength(100))),
-  new SlashCommandBuilder().setName('ida').setDescription('Generate an IDA license file'),
+  new SlashCommandBuilder().setName('ida').setDescription('Generate an IDA license file')
+    .addStringOption(option => option.setName('variant').setDescription('License variant').addChoices(
+      { name: '9.5', value: '9.5' }, { name: '9.2', value: '9.2' },
+    )),
+  new SlashCommandBuilder().setName('ida2').setDescription('Generate an IDA license file (9.2 variant)'),
   new SlashCommandBuilder().setName('help').setDescription('See how to use Cobalt downloads'),
 ].map(command => command
   .setIntegrationTypes(ApplicationIntegrationType.GuildInstall, ApplicationIntegrationType.UserInstall)

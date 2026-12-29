@@ -8,7 +8,7 @@ import { hosts, isHost, uploadToHost, type Host } from './hosts.js';
 import { probeLocalSize, processLocally } from './local.js';
 import { createCobalt, DownloadError, extractUrl, httpUrl, type Media } from './cobalt.js';
 import { commands } from './commands.js';
-import { generateIdaLicense } from './ida.js';
+import { generateIdaLicense, generateIdaLicenseV2 } from './ida.js';
 import { avatar, banner, syncIcons } from './icons.js';
 import { lowerQuality, nextFitQuality, qualities } from './quality.js';
 import { isCountedError, openStats, periods, type Period, type StatsScope } from './stats.js';
@@ -399,9 +399,15 @@ async function handleCommand(interaction: ChatInputCommandInteraction) {
     case 'download':
       return download(interaction);
     case 'ida': {
-      const license = generateIdaLicense();
+      const variant = interaction.options.getString('variant') ?? '9.5';
+      const license = variant === '9.2' ? generateIdaLicenseV2() : generateIdaLicense();
       const attachment = new AttachmentBuilder(Buffer.from(license), { name: 'idapro.hexlic' });
-      return interaction.reply({ content: 'IDA license generated.', files: [attachment] });
+      return interaction.reply({ content: `IDA license generated (${variant}).`, files: [attachment] });
+    }
+    case 'ida2': {
+      const license = generateIdaLicenseV2();
+      const attachment = new AttachmentBuilder(Buffer.from(license), { name: 'idapro.hexlic' });
+      return interaction.reply({ content: 'IDA license generated (9.2).', files: [attachment] });
     }
     case 'help':
       return interaction.reply(helpView(interaction.applicationId));
