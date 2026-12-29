@@ -8,7 +8,7 @@ import { hosts, isHost, uploadToHost, type Host } from './hosts.js';
 import { probeLocalSize, processLocally } from './local.js';
 import { createCobalt, DownloadError, extractUrl, httpUrl, type Media } from './cobalt.js';
 import { commands } from './commands.js';
-import { generateIdaLicense, generateIdaLicenseV2 } from './ida.js';
+import { generateIdaLicense, generateIdaLicenseV2, patchIdaBinary, renderIdaHelp } from './ida.js';
 import { avatar, banner, syncIcons } from './icons.js';
 import { lowerQuality, nextFitQuality, qualities } from './quality.js';
 import { isCountedError, openStats, periods, type Period, type StatsScope } from './stats.js';
@@ -399,7 +399,24 @@ async function handleCommand(interaction: ChatInputCommandInteraction) {
     case 'download':
       return download(interaction);
     case 'ida': {
-      const variant = interaction.options.getString('variant') ?? '9.5';
+      const sub = interaction.options.getSubcommand(false);
+      if (sub === 'patch') {
+        const file = interaction.options.getAttachment('file', true);
+        await interaction.deferReply();
+        const response = await fetch(file.url);
+        if (!response.ok) return interaction.editReply(problem('Download failed', 'Could not fetch the attachment.'));
+        const input = Buffer.from(await response.arrayBuffer());
+        const { buffer, replacements } = patchIdaBinary(input);
+        if (replacements === 0) return interaction.editReply(problem('Pattern not found', 'This file does not match the expected IDA binary.'));
+        const out = new AttachmentBuilder(buffer, { name: file.name });
+        return interaction.editReply({ content: `Patched ${replacements} occurrence(s).`, files: [out] });
+      }
+      if (sub === 'help') {
+        const help = renderIdaHelp();
+        const out = new AttachmentBuilder(Buffer.from(help, 'utf8'), { name: 'ida-mirrors.txt' });
+        return interaction.reply({ content: 'IDA mirrors and magnet links.', files: [out] });
+      }
+      const variant = (sub === 'license' ? interaction.options.getString('variant') : interaction.options.getString('variant')) ?? '9.5';
       const license = variant === '9.2' ? generateIdaLicenseV2() : generateIdaLicense();
       const attachment = new AttachmentBuilder(Buffer.from(license), { name: 'idapro.hexlic' });
       return interaction.reply({ content: `IDA license generated (${variant}).`, files: [attachment] });
