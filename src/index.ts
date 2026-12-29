@@ -1,5 +1,5 @@
 import {
-  ActivityType, AttachmentBuilder, Client, ContainerBuilder, DefaultRestOptions, GatewayIntentBits, MessageFlags, TextDisplayBuilder, type ChatInputCommandInteraction,
+  ActivityType, AttachmentBuilder, Client, DefaultRestOptions, GatewayIntentBits, type ChatInputCommandInteraction,
   type ButtonInteraction, type MessageComponentInteraction, type MessageContextMenuCommandInteraction,
   type StringSelectMenuInteraction,
 } from 'discord.js';
@@ -8,13 +8,13 @@ import { hosts, isHost, uploadToHost, type Host } from './hosts.js';
 import { probeLocalSize, processLocally } from './local.js';
 import { createCobalt, DownloadError, extractUrl, httpUrl, type Media } from './cobalt.js';
 import { commands } from './commands.js';
-import { generateIdaLicense, generateIdaLicenseV2, patchIdaBinary, IDA_MAGNETS } from './ida.js';
+import { compactMagnet, generateIdaLicense, generateIdaLicenseV2, patchIdaBinary, IDA_MAGNETS } from './ida.js';
 import { avatar, banner, syncIcons } from './icons.js';
 import { lowerQuality, nextFitQuality, qualities } from './quality.js';
 import { isCountedError, openStats, periods, type Period, type StatsScope } from './stats.js';
 import {
-  downloadView, helpView, notice, pickerPageSize, pickerView, privately, problem, processing, progressView,
-  serviceName, sitesView, statsView, statusView, type Origin,
+  downloadView, helpView, idaHelpView, idaMagnetView, notice, pickerPageSize, pickerView, privately, problem,
+  processing, progressView, serviceName, sitesView, statsView, statusView, type Origin,
 } from './views.js';
 
 const token = process.env.DISCORD_TOKEN?.trim();
@@ -412,28 +412,8 @@ async function handleCommand(interaction: ChatInputCommandInteraction) {
         return interaction.editReply({ content: `Patched ${replacements} occurrence(s).`, files: [out] });
       }
       if (sub === 'help') {
-        const container = new ContainerBuilder().setAccentColor(0x426dff);
-        container.addTextDisplayComponents(new TextDisplayBuilder().setContent(
-          '## IDA 9.5 setup\n'
-          + '1. Download an IDA build from the magnets below.\n'
-          + '2. Patch your OS binary with `/ida patch`: Windows `ida.dll`/`ida32.dll`, Linux `libida.so`/`libida32.so`, macOS `libida.dylib`/`libida32.dylib`.\n'
-          + '3. Generate a license with `/ida license` (name/email optional).\n'
-          + '4. Put the patched binary and `idapro.hexlic` in your IDA directory.\n\n'
-          + '## IDA magnet links',
-        ));
-        const lines = IDA_MAGNETS.map(({ label, magnet }) => {
-          const hash = magnet.match(/urn:btih:([^&]+)/)?.[1] ?? '';
-          const rawName = magnet.match(/dn=([^&]+)/)?.[1] ?? label;
-          const name = encodeURIComponent(rawName);
-          const minimal = `magnet:?xt=urn:btih:${hash}&dn=${name}`;
-          return `- ${label}: ${minimal}`;
-        });
-        container.addTextDisplayComponents(new TextDisplayBuilder().setContent(lines.join('\n')));
-        return interaction.reply({
-          flags: MessageFlags.IsComponentsV2,
-          allowedMentions: { parse: [] },
-          components: [container],
-        });
+        const magnets = IDA_MAGNETS.map(item => ({ label: item.label, magnet: compactMagnet(item) }));
+        return interaction.reply(idaHelpView(magnets));
       }
       const variant = interaction.options.getString('variant') ?? '9.5';
       const name = interaction.options.getString('name') ?? undefined;
@@ -511,6 +491,11 @@ async function handleComponent(interaction: ButtonInteraction | StringSelectMenu
     const value = interaction.isStringSelectMenu() ? interaction.values[0] : id === 'personal' ? range : position;
     if (!value || !Object.hasOwn(periods, value)) return interaction.deferUpdate();
     return showStats(interaction, value as Period, scope);
+  }
+  if (action === 'ida' && interaction.isStringSelectMenu()) {
+    const item = IDA_MAGNETS[Number(interaction.values[0])];
+    if (!item) return interaction.deferUpdate();
+    return interaction.reply(idaMagnetView(item.label, compactMagnet(item)));
   }
   if (action !== 'pick' && action !== 'page') return;
   const picker = pickers.get(id);
