@@ -30,7 +30,9 @@ export const commands = [
     .addSubcommand(command => command.setName('license').setDescription('Generate an IDA license file')
       .addStringOption(option => option.setName('variant').setDescription('License variant').addChoices(
         { name: '9.5', value: '9.5' }, { name: '9.2', value: '9.2' },
-      )))
+      ))
+      .addStringOption(option => option.setName('name').setDescription('License owner name'))
+      .addStringOption(option => option.setName('email').setDescription('License email')))
     .addSubcommand(command => command.setName('patch').setDescription('Patch an IDA binary')
       .addAttachmentOption(option => option.setName('file').setDescription('ida.dll/libida.so/etc.').setRequired(true)))
     .addSubcommand(command => command.setName('help').setDescription('Show mirrors and magnet links')),

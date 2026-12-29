@@ -59,7 +59,9 @@ function sign(payload: any): string {
   return out.toString('hex').toUpperCase();
 }
 
-export function generateIdaLicense(): string {
+export function generateIdaLicense(options: { name?: string; email?: string } = {}): string {
+  const name = options.name ?? 'auth';
+  const email = options.email ?? 'admin@hex-rays.com';
   const addonsList = [
     'LUMINA', 'TEAMS',
     'HEXX86', 'HEXX64', 'HEXARM', 'HEXARM64',
@@ -72,8 +74,8 @@ export function generateIdaLicense(): string {
   const license: any = {
     header: { version: 1 },
     payload: {
-      name: 'auth',
-      email: 'admin@hex-rays.com',
+      name,
+      email,
       licenses: [
         {
           description: 'license',
@@ -85,7 +87,7 @@ export function generateIdaLicense(): string {
           start_date: '2024-08-10 00:00:00',
           end_date: '2033-12-31 23:59:59',
           issued_on: '2025-07-20 00:00:00',
-          owner: 'auth',
+          owner: name,
           product_id: 'IDAPRO',
           product_version: '9.5',
           add_ons: [],
@@ -137,7 +139,9 @@ function encryptV2(message: Buffer): Buffer {
   return Buffer.from(bytes);
 }
 
-export function generateIdaLicenseV2(): string {
+export function generateIdaLicenseV2(options: { name?: string; email?: string } = {}): string {
+  const name = options.name ?? '';
+  const email = options.email ?? '';
   const addonsList = [
     'LUMINA', 'TEAMS',
     'HEXX86', 'HEXX64', 'HEXARM', 'HEXARM64',
@@ -148,9 +152,8 @@ export function generateIdaLicenseV2(): string {
   const license: any = {
     header: { version: 1 },
     payload: {
-      name: '',
-      email: '',
-      licenses: [
+      name,
+      email,      licenses: [
         {
           description: 'license',
           edition_id: 'ida-pro',
@@ -161,8 +164,7 @@ export function generateIdaLicenseV2(): string {
           start_date: '2024-08-10 00:00:00',
           end_date: '2033-12-31 23:59:59',
           issued_on: '2025-07-20 00:00:00',
-          owner: '',
-          product_id: 'IDAPRO',
+          owner: name,          product_id: 'IDAPRO',
           product_version: '9.2',
           add_ons: [],
           features: [],
